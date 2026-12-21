@@ -22,6 +22,9 @@ Ketik nama tool, teknologi, konsep, atau benda (misalnya "GitLab"). Aplikasi lal
 3. Ketik subjek, klik **Analisis**, pilih jumlah use case, lalu mulai belajar.
 
 Fitur lain:
+- **Pilihan bahasa: Bahasa Indonesia / English.** Tombol **ID | EN** di kanan atas (atau di Pengaturan) mengganti bahasa tampilan
+  sekaligus bahasa konten yang dibuat Claude (analisis, use case, paragraf START, dan umpan balik penilaian).
+  Konten yang sudah dibuat tetap dalam bahasa aslinya; setiap topik diberi label bahasa (ID/EN).
 - **Mode uji**: sembunyikan paragraf saat menulis, supaya Anda menjawab dari ingatan.
 - **Tampilkan label START**: paragraf dipecah per elemen dengan warna.
 - **Riwayat skor** per variasi dan progres per topik.
@@ -48,5 +51,6 @@ npm run build
 ```
 
 - `src/ai.js`: prompt dan panggilan ke Claude API (keluaran JSON terstruktur)
+- `src/i18n.js`: teks tampilan dalam Bahasa Indonesia dan English
 - `src/app.js`: antarmuka, routing, penyimpanan lokal
 - `src/template.html`: HTML dan CSS

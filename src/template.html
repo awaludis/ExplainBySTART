@@ -27,6 +27,11 @@ button:disabled{opacity:.65;cursor:progress}
 /* Layout */
 .top{display:flex;align-items:center;justify-content:space-between;padding:.7em 1.2em;background:#fff;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
 .logo{font-weight:700;font-size:1.1rem;color:var(--ink)} .logo span{color:var(--brand)}
+.lang-switch{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.lang-switch button{border:0;border-radius:0;padding:.45em .7em;font-size:.85rem;font-weight:600;color:var(--muted)}
+.lang-switch button.active{background:var(--brand);color:#fff}
+.lang-badge{display:inline-block;font-size:.65rem;font-weight:700;color:var(--brand);border:1px solid #c5d0fa;border-radius:4px;padding:0 .3em;vertical-align:middle}
+h1 .lang-badge{font-size:.75rem}
 #modelBadge{font-size:.8rem;color:var(--muted);border:1px solid var(--line);border-radius:99px;padding:.15em .7em}
 .layout{display:grid;grid-template-columns:260px 1fr;min-height:calc(100vh - 54px)}
 aside{border-right:1px solid var(--line);background:#fff;padding:1em;display:flex;flex-direction:column;gap:.6em}
@@ -136,6 +141,7 @@ dialog .small{font-weight:400}
   .card.uc{grid-template-columns:1fr}
   .card.uc .num{display:none}
   .subject-form{flex-direction:column}
+  #modelBadge{display:none}
 }
 </style>
 </head>
@@ -144,17 +150,20 @@ dialog .small{font-weight:400}
   <a class="logo" href="#/">Explain<span>By</span>START</a>
   <div class="row">
     <span id="modelBadge"></span>
-    <button data-action="settings">⚙ Pengaturan</button>
+    <div class="lang-switch" role="group" aria-label="Language">
+      <button data-action="set-lang" data-lang="id">ID</button><button data-action="set-lang" data-lang="en">EN</button>
+    </div>
+    <button data-action="settings">⚙ <span data-i18n="settings">Pengaturan</span></button>
   </div>
 </header>
 <div class="layout">
   <aside>
-    <a class="btn primary" href="#/">+ Subjek baru</a>
-    <h4>Riwayat</h4>
+    <a class="btn primary" href="#/" data-i18n="newSubject">+ Subjek baru</a>
+    <h4 data-i18n="history">Riwayat</h4>
     <ul id="history"></ul>
     <div class="row">
-      <button data-action="export" title="Unduh semua data sebagai file JSON">Ekspor</button>
-      <button data-action="import" title="Muat data dari file JSON">Impor</button>
+      <button data-action="export" data-i18n="export" data-i18n-title="exportTitle">Ekspor</button>
+      <button data-action="import" data-i18n="import" data-i18n-title="importTitle">Impor</button>
       <input type="file" id="importFile" accept="application/json" hidden>
     </div>
   </aside>
@@ -174,7 +183,7 @@ dialog .small{font-weight:400}
       box.style.cssText = "position:fixed;left:0;right:0;bottom:0;z-index:99;background:#c92a2a;color:#fff;padding:12px 14px;font:14px/1.4 system-ui,sans-serif;white-space:pre-wrap";
       document.body.appendChild(box);
     }
-    box.textContent = "Terjadi kesalahan di browser ini:\n" + msg + "\n\n" + navigator.userAgent;
+    box.textContent = (/^id/i.test(navigator.language) ? "Terjadi kesalahan di browser ini:" : "An error occurred in this browser:") + "\n" + msg + "\n\n" + navigator.userAgent;
   }
   window.addEventListener("error", function (e) { showError(e.message || String(e.error)); });
   window.addEventListener("unhandledrejection", function (e) { showError(String(e.reason && e.reason.message || e.reason)); });
