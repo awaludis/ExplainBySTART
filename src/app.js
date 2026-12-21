@@ -1,9 +1,12 @@
 import { MODELS, START_KEYS, analyzeSubject, generateUseCases, generateVariations, gradeAnswer } from "./ai.js";
+import { t, setLang, getLang, detectLang, LANGS } from "./i18n.js";
+// Alias penerjemah untuk fungsi yang memakai nama variabel `t` untuk topik.
+const tr = t;
 
 // ================= Penyimpanan lokal =================
 const LS_KEY = "explainbystart.v1";
 const defaultState = () => ({
-  settings: { apiKey: "", model: MODELS[0].id, passScore: 70 },
+  settings: { apiKey: "", model: MODELS[0].id, passScore: 70, lang: detectLang() },
   topics: {}, // id -> topic
   order: [], // id topik, terbaru di depan
 });
@@ -23,7 +26,7 @@ function save() {
   try {
     localStorage.setItem(LS_KEY, JSON.stringify(state));
   } catch (e) {
-    toast("Gagal menyimpan ke penyimpanan lokal: " + e.message, "error");
+    toast(t("saveFailed", { msg: e.message }), "error");
   }
 }
 let saveTimer;
@@ -36,12 +39,13 @@ const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(
 
 // ================= Utilitas =================
 const LABELS = {
-  situation: { short: "S", name: "Situation", hint: "Konteks/keadaan awal: siapa, di mana, sedang apa?" },
-  threat: { short: "T", name: "Threat", hint: "Masalah atau risiko apa yang muncul kalau tidak ditangani?" },
-  action: { short: "A", name: "Action", hint: "Tindakan apa yang dilakukan dengan subjek ini? Fitur apa yang dipakai?" },
-  result: { short: "R", name: "Result", hint: "Apa hasilnya setelah tindakan dilakukan?" },
-  lesson: { short: "T", name: "Taken Lesson", hint: "Pelajaran apa yang bisa diambil dan diterapkan di tempat lain?" },
+  situation: { short: "S", name: "Situation" },
+  threat: { short: "T", name: "Threat" },
+  action: { short: "A", name: "Action" },
+  result: { short: "R", name: "Result" },
+  lesson: { short: "T", name: "Taken Lesson" },
 };
+const hint = (k) => t("hint_" + k);
 
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -86,13 +90,14 @@ function topicProgress(t) {
 
 function requireKey() {
   if (!state.settings.apiKey) {
-    toast("Isi API key Claude terlebih dahulu.", "error");
+    toast(t("needKey"), "error");
     openSettings();
     return false;
   }
   return true;
 }
-const ai = () => ({ apiKey: state.settings.apiKey, model: state.settings.model });
+const ai = () => ({ apiKey: state.settings.apiKey, model: state.settings.model, lang: state.settings.lang });
+const langBadge = (lang) => (lang && LANGS[lang] ? `<span class="lang-badge">${LANGS[lang].short}</span>` : "");
 
 // Status proses yang sedang berjalan (agar tombol tidak diklik dua kali).
 const busy = new Set();
@@ -132,13 +137,22 @@ let pending = null; // { subject, analysis, count }
 
 // ================= Render =================
 function render() {
+  setLang(state.settings.lang);
+  renderChrome();
   renderSidebar();
   const r = route();
   const main = $("#main");
   if (r.view === "home") main.innerHTML = homeView();
   else if (r.view === "topic") main.innerHTML = topicView(r.topic);
   else main.innerHTML = useCaseView(r.topic, r.ucIndex, r.varIndex);
-  $("#modelBadge").textContent = MODELS.find((m) => m.id === state.settings.model)?.label.split(" (")[0] || state.settings.model;
+  $("#modelBadge").textContent = MODELS.find((m) => m.id === state.settings.model)?.name || state.settings.model;
+}
+
+// Teks statis di kerangka halaman (header & sidebar).
+function renderChrome() {
+  document.querySelectorAll("[data-i18n]").forEach((el) => (el.textContent = t(el.dataset.i18n)));
+  document.querySelectorAll("[data-i18n-title]").forEach((el) => (el.title = t(el.dataset.i18nTitle)));
+  document.querySelectorAll("[data-action=set-lang]").forEach((el) => el.classList.toggle("active", el.dataset.lang === getLang()));
 }
 
 function renderSidebar() {
@@ -150,14 +164,14 @@ function renderSidebar() {
     .map((t) => {
       const p = topicProgress(t);
       return `<li class="${t.id === activeId ? "active" : ""}">
-        <a href="#/t/${t.id}"><span class="name">${esc(t.name)}</span>
-        <span class="meta">${t.useCases.length} use case · ${p.pct}% lulus</span>
+        <a href="#/t/${t.id}"><span class="name">${esc(t.name)} ${langBadge(t.lang)}</span>
+        <span class="meta">${tr("topicMeta", { n: t.useCases.length, pct: p.pct })}</span>
         <span class="bar"><span style="width:${p.pct}%"></span></span></a>
-        <button class="icon del" data-action="delete-topic" data-id="${t.id}" title="Hapus">✕</button>
+        <button class="icon del" data-action="delete-topic" data-id="${t.id}" title="${tr("delete")}">✕</button>
       </li>`;
     })
     .join("");
-  $("#history").innerHTML = items || `<li class="empty">Belum ada riwayat.</li>`;
+  $("#history").innerHTML = items || `<li class="empty">${t("noHistory")}</li>`;
 }
 
 function homeView() {
@@ -167,30 +181,31 @@ function homeView() {
   if (pending?.analysis) {
     const a = pending.analysis;
     rec = `<section class="card rec">
-      ${a.recognized ? "" : `<p class="warn">⚠ Claude kurang mengenali subjek ini. Hasilnya mungkin kurang akurat; coba tulis nama yang lebih spesifik.</p>`}
+      ${a.recognized ? "" : `<p class="warn">${t("notRecognized")}</p>`}
       <h2>${esc(a.canonical_name)}</h2>
       <p class="muted">${esc(a.description)}</p>
       <div class="rec-box">
-        <div><span class="big">${a.recommended_count}</span><span>use case direkomendasikan</span></div>
+        <div><span class="big">${a.recommended_count}</span><span>${t("recommended")}</span></div>
         <p>${esc(a.reason)}</p>
       </div>
-      <label class="count-row">Jumlah use case yang ingin dibuat
+      <label class="count-row">${t("countLabel")}
         <input type="number" id="ucCount" min="1" max="${a.max_count}" value="${pending.count}">
-        <span class="muted">maks. ${a.max_count}</span>
+        <span class="muted">${t("max", { n: a.max_count })}</span>
       </label>
       <div class="row">
-        <button class="primary" data-action="make-usecases" ${making ? "disabled" : ""}>${making ? spinner("Membuat use case…") : "Buat daftar use case"}</button>
-        <button class="ghost" data-action="reset-pending">Batal</button>
+        <button class="primary" data-action="make-usecases" ${making ? "disabled" : ""}>${making ? spinner(t("makingUseCases")) : t("makeUseCases")}</button>
+        <button class="ghost" data-action="reset-pending">${t("cancel")}</button>
       </div>
     </section>`;
   }
   return `<section class="hero">
-      <h1>Apa yang ingin Anda pahami?</h1>
-      <p class="muted">Ketik nama tool, teknologi, konsep, atau benda. Aplikasi akan menyusun use case-nya, menjelaskan tiap use case dengan metode <b>START</b>, lalu menguji pemahaman Anda.</p>
+      <h1>${t("heroTitle")}</h1>
+      <p class="muted">${t("heroText")}</p>
       <form id="subjectForm" class="subject-form">
-        <input id="subject" placeholder="Contoh: GitLab, Excel, Docker, Drone, Kompos…" autocomplete="off" value="${esc(pending?.subject || "")}" ${loading ? "disabled" : ""}>
-        <button class="primary" ${loading ? "disabled" : ""}>${loading ? spinner("Menganalisis…") : "Analisis"}</button>
+        <input id="subject" placeholder="${esc(t("subjectPlaceholder"))}" autocomplete="off" value="${esc(pending?.subject || "")}" ${loading ? "disabled" : ""}>
+        <button class="primary" ${loading ? "disabled" : ""}>${loading ? spinner(t("analyzing")) : t("analyze")}</button>
       </form>
+      <p class="muted small">${t("contentLangNote", { lang: LANGS[state.settings.lang].label })}</p>
       ${startLegend()}
     </section>
     ${rec}`;
@@ -207,43 +222,43 @@ function topicView(t) {
   const cards = t.useCases
     .map((uc, i) => {
       const up = useCaseProgress(uc);
-      const status = !uc.variations ? "Belum dibuka" : up.done === 5 ? "Selesai" : `${up.done}/5 variasi lulus`;
+      const status = !uc.variations ? tr("notOpened") : up.done === 5 ? tr("finished") : tr("varsPassed", { n: up.done });
       return `<a class="card uc ${up.done === 5 ? "done" : ""}" href="#/t/${t.id}/u/${i}">
         <span class="num">${i + 1}</span>
         <div>
           <span class="cat">${esc(uc.category)}</span>
           <h3>${esc(uc.title)}</h3>
-          <p><b>Masalah:</b> ${esc(uc.problem)}</p>
+          <p><b>${tr("problem")}</b> ${esc(uc.problem)}</p>
           <p class="muted">${esc(uc.summary)}</p>
         </div>
         <span class="status">${status}</span>
       </a>`;
     })
     .join("");
-  return `<nav class="crumb"><a href="#/">Beranda</a> / ${esc(t.name)}</nav>
+  return `<nav class="crumb"><a href="#/">${tr("home")}</a> / ${esc(t.name)}</nav>
     <header class="page-head">
-      <h1>${esc(t.name)}</h1>
+      <h1>${esc(t.name)} ${langBadge(t.lang)}</h1>
       <p class="muted">${esc(t.description)}</p>
       <div class="progress"><span style="width:${p.pct}%"></span></div>
-      <p class="muted small">${p.done} dari ${p.total} variasi lulus (ambang lulus ≥ ${state.settings.passScore})</p>
+      <p class="muted small">${tr("progressText", { done: p.done, total: p.total, pass: state.settings.passScore })}</p>
     </header>
     <div class="uc-list">${cards}</div>`;
 }
 
 function useCaseView(t, ucIndex, varIndex) {
   const uc = t.useCases[ucIndex];
-  const head = `<nav class="crumb"><a href="#/">Beranda</a> / <a href="#/t/${t.id}">${esc(t.name)}</a> / Use case ${ucIndex + 1}</nav>
+  const head = `<nav class="crumb"><a href="#/">${tr("home")}</a> / <a href="#/t/${t.id}">${esc(t.name)}</a> / ${tr("useCaseN", { n: ucIndex + 1 })}</nav>
     <header class="page-head">
       <span class="cat">${esc(uc.category)}</span>
       <h1>${esc(uc.title)}</h1>
-      <p><b>Masalah:</b> ${esc(uc.problem)}</p>
+      <p><b>${tr("problem")}</b> ${esc(uc.problem)}</p>
     </header>`;
   const genKey = `var:${t.id}:${ucIndex}`;
   if (!uc.variations) {
     const loading = busy.has(genKey);
     return `${head}<section class="card center">
-      <p>Penjelasan START untuk use case ini belum dibuat.</p>
-      <button class="primary" data-action="gen-variations" ${loading ? "disabled" : ""}>${loading ? spinner("Membuat 5 variasi paragraf…") : "Buat 5 variasi penjelasan"}</button>
+      <p>${tr("notGenerated")}</p>
+      <button class="primary" data-action="gen-variations" ${loading ? "disabled" : ""}>${loading ? spinner(tr("genningVariations")) : tr("genVariations")}</button>
     </section>`;
   }
 
@@ -251,7 +266,7 @@ function useCaseView(t, ucIndex, varIndex) {
     .map((v, i) => {
       const g = uc.answers?.[i]?.grade;
       const badge = g ? `<span class="badge ${passed(g) ? "ok" : "no"}">${g.total}</span>` : "";
-      return `<a class="tab ${i === varIndex ? "active" : ""}" href="#/t/${t.id}/u/${ucIndex}/v/${i}">Variasi ${i + 1}${badge}<small>${esc(v.scenario)}</small></a>`;
+      return `<a class="tab ${i === varIndex ? "active" : ""}" href="#/t/${t.id}/u/${ucIndex}/v/${i}">${tr("variationN", { n: i + 1 })}${badge}<small>${esc(v.scenario)}</small></a>`;
     })
     .join("");
 
@@ -269,7 +284,7 @@ function useCaseView(t, ucIndex, varIndex) {
   const fields = START_KEYS.map(
     (k) => `<label class="field k-${k}">
       <span class="flabel"><b>${LABELS[k].short}</b> ${LABELS[k].name}</span>
-      <textarea data-field="${k}" rows="3" placeholder="${esc(LABELS[k].hint)}" ${grading ? "disabled" : ""}>${esc(draft[k] || "")}</textarea>
+      <textarea data-field="${k}" rows="3" placeholder="${esc(hint(k))}" ${grading ? "disabled" : ""}>${esc(draft[k] || "")}</textarea>
     </label>`
   ).join("");
 
@@ -277,27 +292,27 @@ function useCaseView(t, ucIndex, varIndex) {
     <div class="tabs">${tabs}</div>
     <section class="card">
       <div class="row between">
-        <h2>Skenario: ${esc(v.scenario)}</h2>
+        <h2>${tr("scenario")} ${esc(v.scenario)}</h2>
         <div class="row">
-          <label class="toggle"><input type="checkbox" data-action="toggle-labels" ${state.showLabels ? "checked" : ""}> Tampilkan label START</label>
-          <label class="toggle"><input type="checkbox" data-action="toggle-hide" ${hidden ? "checked" : ""}> Sembunyikan paragraf (mode uji)</label>
+          <label class="toggle"><input type="checkbox" data-action="toggle-labels" ${state.showLabels ? "checked" : ""}> ${tr("showLabels")}</label>
+          <label class="toggle"><input type="checkbox" data-action="toggle-hide" ${hidden ? "checked" : ""}> ${tr("hideParagraph")}</label>
         </div>
       </div>
-      ${hidden ? `<p class="hidden-note">Paragraf disembunyikan. Tulis ulang dari ingatan Anda untuk menguji pemahaman.</p>` : paragraph}
+      ${hidden ? `<p class="hidden-note">${tr("hiddenNote")}</p>` : paragraph}
     </section>
     <section class="card">
-      <h2>Jelaskan ulang dengan kata-kata Anda sendiri</h2>
-      <p class="muted small">Isi kelima elemen START. Jangan menyalin paragraf: jawaban yang disalin akan dikurangi nilainya.</p>
+      <h2>${tr("retellTitle")}</h2>
+      <p class="muted small">${tr("retellNote")}</p>
       <div class="fields">${fields}</div>
       <div class="row">
-        <button class="primary" data-action="grade" ${grading ? "disabled" : ""}>${grading ? spinner("Menilai…") : "Nilai jawaban saya"}</button>
-        <button class="ghost" data-action="clear-draft" ${grading ? "disabled" : ""}>Kosongkan</button>
+        <button class="primary" data-action="grade" ${grading ? "disabled" : ""}>${grading ? spinner(tr("grading")) : tr("gradeBtn")}</button>
+        <button class="ghost" data-action="clear-draft" ${grading ? "disabled" : ""}>${tr("clear")}</button>
       </div>
     </section>
     ${ans.grade ? gradeView(ans.grade, ans.history || []) : ""}
     <div class="row between nav-vars">
-      ${varIndex > 0 ? `<a class="ghost btn" href="#/t/${t.id}/u/${ucIndex}/v/${varIndex - 1}">← Variasi ${varIndex}</a>` : "<span></span>"}
-      ${varIndex < 4 ? `<a class="ghost btn" href="#/t/${t.id}/u/${ucIndex}/v/${varIndex + 1}">Variasi ${varIndex + 2} →</a>` : `<a class="ghost btn" href="#/t/${t.id}">Kembali ke daftar use case</a>`}
+      ${varIndex > 0 ? `<a class="ghost btn" href="#/t/${t.id}/u/${ucIndex}/v/${varIndex - 1}">← ${tr("variationN", { n: varIndex })}</a>` : "<span></span>"}
+      ${varIndex < 4 ? `<a class="ghost btn" href="#/t/${t.id}/u/${ucIndex}/v/${varIndex + 1}">${tr("variationN", { n: varIndex + 2 })} →</a>` : `<a class="ghost btn" href="#/t/${t.id}">${tr("backToList")}</a>`}
     </div>`;
 }
 
@@ -312,19 +327,19 @@ function gradeView(g, history) {
   ).join("");
   const hist =
     history.length > 1
-      ? `<p class="muted small">Riwayat skor: ${history.map((h) => `<span class="hist ${h >= state.settings.passScore ? "ok" : "no"}">${h}</span>`).join(" → ")}</p>`
+      ? `<p class="muted small">${t("scoreHistory")} ${history.map((h) => `<span class="hist ${h >= state.settings.passScore ? "ok" : "no"}">${h}</span>`).join(" → ")}</p>`
       : "";
   return `<section class="card grade ${ok ? "pass" : "fail"}">
     <div class="score-head">
       <div class="score"><span>${g.total}</span><small>/100</small></div>
       <div>
-        <h2>${ok ? "✅ Paham" : "❌ Belum Paham"}</h2>
-        <p class="muted small">Ambang lulus ≥ ${state.settings.passScore}</p>
+        <h2>${ok ? t("passedLabel") : t("failedLabel")}</h2>
+        <p class="muted small">${t("threshold", { pass: state.settings.passScore })}</p>
       </div>
     </div>
-    ${g.copied ? `<p class="warn">⚠ Jawaban Anda terdeteksi banyak menyalin paragraf asli. Coba jelaskan dengan kata-kata Anda sendiri.</p>` : ""}
+    ${g.copied ? `<p class="warn">${t("copiedWarn")}</p>` : ""}
     <p>${esc(g.overall_feedback)}</p>
-    ${g.missing_concepts?.length ? `<p><b>Konsep yang belum disebut:</b> ${g.missing_concepts.map(esc).join(", ")}</p>` : ""}
+    ${g.missing_concepts?.length ? `<p><b>${t("missing")}</b> ${g.missing_concepts.map(esc).join(", ")}</p>` : ""}
     <div class="grows">${rows}</div>
     ${hist}
   </section>`;
@@ -339,7 +354,7 @@ document.addEventListener("submit", (e) => {
   if (e.target.id === "subjectForm") {
     e.preventDefault();
     const subject = $("#subject").value.trim();
-    if (!subject) return toast("Ketik nama subjek terlebih dahulu.", "error");
+    if (!subject) return toast(t("needSubject"), "error");
     if (!requireKey()) return;
     pending = { subject };
     run("analyze", async () => {
@@ -353,9 +368,11 @@ document.addEventListener("submit", (e) => {
     state.settings.apiKey = f.apiKey.value.trim();
     state.settings.model = f.model.value;
     state.settings.passScore = Math.min(100, Math.max(1, parseInt(f.passScore.value, 10) || 70));
+    state.settings.lang = f.lang.value;
     save();
     closeSettings();
-    toast("Pengaturan disimpan.");
+    setLang(state.settings.lang);
+    toast(t("saved"));
     render();
   }
 });
@@ -367,6 +384,11 @@ document.addEventListener("click", (e) => {
   const r = route();
 
   if (action === "settings") openSettings();
+  else if (action === "set-lang") {
+    state.settings.lang = el.dataset.lang;
+    save();
+    render();
+  }
   else if (action === "close-settings") closeSettings();
   else if (action === "reset-pending") {
     pending = null;
@@ -384,6 +406,7 @@ document.addEventListener("click", (e) => {
         id,
         name: a.canonical_name,
         input: pending.subject,
+        lang: state.settings.lang,
         description: a.description,
         recommendation: { count: a.recommended_count, reason: a.reason },
         createdAt: Date.now(),
@@ -412,7 +435,7 @@ document.addEventListener("click", (e) => {
     const filled = START_KEYS.filter((k) => (draft[k] || "").trim().length > 0);
     if (filled.length < 5) {
       const missing = START_KEYS.filter((k) => !filled.includes(k)).map((k) => LABELS[k].name);
-      return toast("Lengkapi dulu kolom: " + missing.join(", "), "error");
+      return toast(t("fillFirst", { fields: missing.join(", ") }), "error");
     }
     run(`grade:${topic.id}:${ucIndex}:${varIndex}`, async () => {
       const variation = uc.variations[varIndex];
@@ -438,12 +461,12 @@ document.addEventListener("click", (e) => {
     render();
   } else if (action === "delete-topic") {
     e.preventDefault();
-    const t = state.topics[el.dataset.id];
-    if (!t || !confirm(`Hapus "${t.name}" beserta semua jawaban dan nilainya?`)) return;
-    delete state.topics[t.id];
-    state.order = state.order.filter((id) => id !== t.id);
+    const topic = state.topics[el.dataset.id];
+    if (!topic || !confirm(t("confirmDelete", { name: topic.name }))) return;
+    delete state.topics[topic.id];
+    state.order = state.order.filter((id) => id !== topic.id);
     save();
-    if (r.topic?.id === t.id) location.hash = "#/";
+    if (r.topic?.id === topic.id) location.hash = "#/";
     render();
   } else if (action === "export") exportData();
   else if (action === "import") $("#importFile").click();
@@ -485,20 +508,23 @@ document.addEventListener("input", (e) => {
 function openSettings() {
   const s = state.settings;
   $("#settingsForm").innerHTML = `
-    <h2>Pengaturan</h2>
-    <label>API key Claude
+    <h2>${t("settings")}</h2>
+    <label>${t("language")}
+      <select name="lang">${Object.entries(LANGS).map(([k, v]) => `<option value="${k}" ${k === s.lang ? "selected" : ""}>${esc(v.label)}</option>`).join("")}</select>
+    </label>
+    <label>${t("apiKey")}
       <input type="password" name="apiKey" value="${esc(s.apiKey)}" placeholder="sk-ant-…" autocomplete="off">
-      <span class="muted small">Disimpan hanya di browser ini (localStorage) dan hanya dikirim ke api.anthropic.com. Buat API key di platform.claude.com.</span>
+      <span class="muted small">${t("apiKeyNote")}</span>
     </label>
-    <label>Model
-      <select name="model">${MODELS.map((m) => `<option value="${m.id}" ${m.id === s.model ? "selected" : ""}>${esc(m.label)}</option>`).join("")}</select>
+    <label>${t("model")}
+      <select name="model">${MODELS.map((m) => `<option value="${m.id}" ${m.id === s.model ? "selected" : ""}>${esc(t(m.labelKey))}</option>`).join("")}</select>
     </label>
-    <label>Ambang lulus (skor minimal untuk "Paham")
+    <label>${t("passScore")}
       <input type="number" name="passScore" min="1" max="100" value="${s.passScore}">
     </label>
     <div class="row">
-      <button class="primary">Simpan</button>
-      <button type="button" class="ghost" data-action="close-settings">Tutup</button>
+      <button class="primary">${t("save")}</button>
+      <button type="button" class="ghost" data-action="close-settings">${t("close")}</button>
     </div>`;
   $("#settings").showModal();
 }
@@ -519,7 +545,7 @@ function exportData() {
 async function importData(file) {
   try {
     const data = JSON.parse(await file.text());
-    if (!data.topics || !Array.isArray(data.order)) throw new Error("format tidak dikenali");
+    if (!data.topics || !Array.isArray(data.order)) throw new Error(t("importBadFormat"));
     let added = 0;
     for (const id of data.order) {
       if (data.topics[id] && !state.topics[id]) {
@@ -530,12 +556,13 @@ async function importData(file) {
     }
     save();
     render();
-    toast(`${added} topik diimpor.`);
+    toast(t("imported", { n: added }));
   } catch (e) {
-    toast("Gagal mengimpor: " + e.message, "error");
+    toast(t("importFailed", { msg: e.message }), "error");
   }
 }
 
 // ================= Mulai =================
+setLang(state.settings.lang);
 render();
 if (!state.settings.apiKey) setTimeout(openSettings, 300);
