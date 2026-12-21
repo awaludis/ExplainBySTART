@@ -162,6 +162,36 @@ dialog .small{font-weight:400}
 </div>
 <dialog id="settings"><form id="settingsForm" method="dialog"></form></dialog>
 <div id="toasts"></div>
+<script>
+/* Ditulis dengan JavaScript lama (ES5) agar tetap jalan di browser lama:
+   menampilkan error di layar (berguna di iPhone yang tidak punya console) dan menambal fitur yang hilang. */
+(function () {
+  function showError(msg) {
+    var box = document.getElementById("fatal");
+    if (!box) {
+      box = document.createElement("div");
+      box.id = "fatal";
+      box.style.cssText = "position:fixed;left:0;right:0;bottom:0;z-index:99;background:#c92a2a;color:#fff;padding:12px 14px;font:14px/1.4 system-ui,sans-serif;white-space:pre-wrap";
+      document.body.appendChild(box);
+    }
+    box.textContent = "Terjadi kesalahan di browser ini:\n" + msg + "\n\n" + navigator.userAgent;
+  }
+  window.addEventListener("error", function (e) { showError(e.message || String(e.error)); });
+  window.addEventListener("unhandledrejection", function (e) { showError(String(e.reason && e.reason.message || e.reason)); });
+  // Array.prototype.at (Safari < 15.4)
+  if (!Array.prototype.at) {
+    Object.defineProperty(Array.prototype, "at", { configurable: true, writable: true, value: function (i) {
+      i = Math.trunc(i) || 0; if (i < 0) i += this.length; return this[i];
+    } });
+  }
+  // <dialog> (Safari < 15.4): tampilkan sebagai panel biasa
+  var d = document.getElementById("settings");
+  if (d && typeof d.showModal !== "function") {
+    d.showModal = function () { this.setAttribute("open", ""); this.style.cssText = "position:fixed;top:10%;left:0;right:0;margin:auto;z-index:60;display:block"; };
+    d.close = function () { this.removeAttribute("open"); this.style.display = "none"; };
+  }
+})();
+</script>
 <script>/*APP_BUNDLE*/</script>
 </body>
 </html>
