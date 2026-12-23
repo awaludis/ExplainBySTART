@@ -11,9 +11,11 @@ Ketik nama tool, teknologi, konsep, atau benda (misalnya "GitLab"). Aplikasi lal
    - **A**ction: tindakan yang dilakukan dengan subjek
    - **R**esult: hasil yang didapat
    - **T**aken Lesson: pelajaran yang bisa diambil
-4. **Menguji pemahaman**: di bawah setiap variasi ada 5 kolom (S, T, A, R, T) untuk menjelaskan ulang dengan kata-kata sendiri.
-5. **Menilai jawaban**: skor 0–20 per elemen (total 100), umpan balik per elemen, dan deteksi jawaban yang menyalin.
-   Skor **≥ 70 = "Paham"** (ambang bisa diubah di Pengaturan).
+4. **Menguji pemahaman (2 mode)**: di bawah setiap variasi ada 5 kolom (S, T, A, R, T) dengan dua pilihan mode:
+   - **Terjemahkan ke bahasa lain**: menerjemahkan tiap elemen START ke Bahasa Indonesia (jika teks berbahasa Inggris) atau ke Bahasa Inggris (jika teks berbahasa Indonesia).
+   - **Jelaskan kalimat sendiri**: menjelaskan ulang tiap elemen START dengan kata-kata sendiri.
+5. **Menilai jawaban**: skor 0–20 per elemen (total 100), umpan balik per elemen, deteksi jawaban yang menyalin (mode jelaskan sendiri) atau belum diterjemahkan (mode terjemahkan).
+   Skor **≥ 70 = "Paham"** di salah satu mode (ambang bisa diubah di Pengaturan). Draf dan riwayat skor tiap mode tersimpan terpisah.
 
 ## Cara memakai
 

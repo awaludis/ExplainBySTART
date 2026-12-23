@@ -1,4 +1,4 @@
-import { MODELS, START_KEYS, analyzeSubject, generateUseCases, generateVariations, gradeAnswer } from "./ai.js";
+import { MODELS, START_KEYS, analyzeSubject, generateUseCases, generateVariations, gradeAnswer, gradeTranslation } from "./ai.js";
 import { t, setLang, getLang, detectLang, LANGS } from "./i18n.js";
 // Alias penerjemah untuk fungsi yang memakai nama variabel `t` untuk topik.
 const tr = t;
@@ -7,6 +7,7 @@ const tr = t;
 const LS_KEY = "explainbystart.v1";
 const defaultState = () => ({
   settings: { apiKey: "", model: MODELS[0].id, passScore: 70, lang: detectLang() },
+  testMode: "retell", // "translate" | "retell"
   topics: {}, // id -> topic
   order: [], // id topik, terbaru di depan
 });
@@ -74,12 +75,37 @@ function similarity(answer, variation) {
   return a.filter((b) => orig.has(b)).length / a.length;
 }
 
+function currentMode() {
+  return state.testMode === "translate" ? "translate" : "retell";
+}
+function variationLangs(topic, uc) {
+  const src = uc?.lang && LANGS[uc.lang] ? uc.lang : topic?.lang && LANGS[topic.lang] ? topic.lang : state.settings.lang;
+  const target = src === "en" ? "id" : "en";
+  return { src, target };
+}
+function getModeStore(entry, mode, create = false) {
+  if (mode === "translate") {
+    if (create) return (entry.translate ||= {});
+    return entry?.translate || {};
+  }
+  return entry || {};
+}
+
 function passed(grade) {
   return grade && grade.total >= state.settings.passScore;
 }
+function variationPassed(ans) {
+  return passed(ans?.grade) || passed(ans?.translate?.grade);
+}
+function variationBestGrade(ans) {
+  const g1 = ans?.grade;
+  const g2 = ans?.translate?.grade;
+  if (g1 && g2) return g1.total >= g2.total ? g1 : g2;
+  return g1 || g2 || null;
+}
 
 function useCaseProgress(uc) {
-  const n = (uc.variations || []).filter((_, i) => passed(uc.answers?.[i]?.grade)).length;
+  const n = (uc.variations || []).filter((_, i) => variationPassed(uc.answers?.[i])).length;
   return { done: n, total: 5 };
 }
 function topicProgress(t) {
@@ -264,7 +290,7 @@ function useCaseView(t, ucIndex, varIndex) {
 
   const tabs = uc.variations
     .map((v, i) => {
-      const g = uc.answers?.[i]?.grade;
+      const g = variationBestGrade(uc.answers?.[i]);
       const badge = g ? `<span class="badge ${passed(g) ? "ok" : "no"}">${g.total}</span>` : "";
       return `<a class="tab ${i === varIndex ? "active" : ""}" href="#/t/${t.id}/u/${ucIndex}/v/${i}">${tr("variationN", { n: i + 1 })}${badge}<small>${esc(v.scenario)}</small></a>`;
     })
@@ -272,21 +298,40 @@ function useCaseView(t, ucIndex, varIndex) {
 
   const v = uc.variations[varIndex];
   const ans = uc.answers?.[varIndex] || {};
-  const draft = ans.draft || {};
-  const hidden = !!ans.hideParagraph;
-  const gradeKey = `grade:${t.id}:${ucIndex}:${varIndex}`;
+  const mode = currentMode();
+  const { src, target } = variationLangs(t, uc);
+  const targetLabel = LANGS[target].label;
+  const store = getModeStore(ans, mode);
+  const draft = store.draft || {};
+  const hidden = mode === "retell" && !!ans.hideParagraph;
+  const gradeKey = `grade:${t.id}:${ucIndex}:${varIndex}:${mode}`;
   const grading = busy.has(gradeKey);
 
   const paragraph = `<p class="paragraph ${state.showLabels ? "labeled" : ""}">${START_KEYS.map(
     (k) => `<span class="seg k-${k}"><b class="tag">${LABELS[k].name}</b>${esc(v[k])}</span>`
   ).join(" ")}</p>`;
 
+  const fieldHint = (k) => (mode === "translate" ? tr("hint_translate_" + k, { target: targetLabel }) : hint(k));
   const fields = START_KEYS.map(
     (k) => `<label class="field k-${k}">
       <span class="flabel"><b>${LABELS[k].short}</b> ${LABELS[k].name}</span>
-      <textarea data-field="${k}" rows="3" placeholder="${esc(hint(k))}" ${grading ? "disabled" : ""}>${esc(draft[k] || "")}</textarea>
+      <textarea data-field="${k}" rows="3" placeholder="${esc(fieldHint(k))}" ${grading ? "disabled" : ""}>${esc(draft[k] || "")}</textarea>
     </label>`
   ).join("");
+
+  const modeBadge = (g) => (g ? `<span class="badge ${passed(g) ? "ok" : "no"}">${g.total}</span>` : "");
+  const modeSwitch = `<div class="mode-switch" role="tablist">
+    <button type="button" role="tab" aria-selected="${mode === "translate"}" class="${mode === "translate" ? "active" : ""}" data-action="set-mode" data-mode="translate">
+      <span>${tr("modeTranslate", { from: LANGS[src].short, to: LANGS[target].short })}</span>${modeBadge(ans.translate?.grade)}
+    </button>
+    <button type="button" role="tab" aria-selected="${mode === "retell"}" class="${mode === "retell" ? "active" : ""}" data-action="set-mode" data-mode="retell">
+      <span>${tr("modeRetell")}</span>${modeBadge(ans.grade)}
+    </button>
+  </div>`;
+
+  const cardTitle = mode === "translate" ? tr("translateTitle", { target: targetLabel }) : tr("retellTitle");
+  const cardNote = mode === "translate" ? tr("translateNote", { target: targetLabel }) : tr("retellNote");
+  const btnLabel = mode === "translate" ? tr("gradeTranslateBtn") : tr("gradeBtn");
 
   return `${head}
     <div class="tabs">${tabs}</div>
@@ -295,28 +340,29 @@ function useCaseView(t, ucIndex, varIndex) {
         <h2>${tr("scenario")} ${esc(v.scenario)}</h2>
         <div class="row">
           <label class="toggle"><input type="checkbox" data-action="toggle-labels" ${state.showLabels ? "checked" : ""}> ${tr("showLabels")}</label>
-          <label class="toggle"><input type="checkbox" data-action="toggle-hide" ${hidden ? "checked" : ""}> ${tr("hideParagraph")}</label>
+          ${mode === "retell" ? `<label class="toggle"><input type="checkbox" data-action="toggle-hide" ${hidden ? "checked" : ""}> ${tr("hideParagraph")}</label>` : ""}
         </div>
       </div>
       ${hidden ? `<p class="hidden-note">${tr("hiddenNote")}</p>` : paragraph}
     </section>
     <section class="card">
-      <h2>${tr("retellTitle")}</h2>
-      <p class="muted small">${tr("retellNote")}</p>
+      ${modeSwitch}
+      <h2>${cardTitle}</h2>
+      <p class="muted small">${cardNote}</p>
       <div class="fields">${fields}</div>
       <div class="row">
-        <button class="primary" data-action="grade" ${grading ? "disabled" : ""}>${grading ? spinner(tr("grading")) : tr("gradeBtn")}</button>
+        <button class="primary" data-action="grade" ${grading ? "disabled" : ""}>${grading ? spinner(tr("grading")) : btnLabel}</button>
         <button class="ghost" data-action="clear-draft" ${grading ? "disabled" : ""}>${tr("clear")}</button>
       </div>
     </section>
-    ${ans.grade ? gradeView(ans.grade, ans.history || []) : ""}
+    ${store.grade ? gradeView(store.grade, store.history || [], mode, target) : ""}
     <div class="row between nav-vars">
       ${varIndex > 0 ? `<a class="ghost btn" href="#/t/${t.id}/u/${ucIndex}/v/${varIndex - 1}">← ${tr("variationN", { n: varIndex })}</a>` : "<span></span>"}
       ${varIndex < 4 ? `<a class="ghost btn" href="#/t/${t.id}/u/${ucIndex}/v/${varIndex + 1}">${tr("variationN", { n: varIndex + 2 })} →</a>` : `<a class="ghost btn" href="#/t/${t.id}">${tr("backToList")}</a>`}
     </div>`;
 }
 
-function gradeView(g, history) {
+function gradeView(g, history, mode = "retell", targetLang = "en") {
   const ok = passed(g);
   const rows = START_KEYS.map(
     (k) => `<div class="grow k-${k}">
@@ -329,6 +375,15 @@ function gradeView(g, history) {
     history.length > 1
       ? `<p class="muted small">${t("scoreHistory")} ${history.map((h) => `<span class="hist ${h >= state.settings.passScore ? "ok" : "no"}">${h}</span>`).join(" → ")}</p>`
       : "";
+  const warn =
+    mode === "translate"
+      ? g.wrong_language
+        ? `<p class="warn">${t("wrongLangWarn", { target: LANGS[targetLang].label })}</p>`
+        : ""
+      : g.copied
+        ? `<p class="warn">${t("copiedWarn")}</p>`
+        : "";
+  const missingLabel = mode === "translate" ? t("missingTranslate") : t("missing");
   return `<section class="card grade ${ok ? "pass" : "fail"}">
     <div class="score-head">
       <div class="score"><span>${g.total}</span><small>/100</small></div>
@@ -337,9 +392,9 @@ function gradeView(g, history) {
         <p class="muted small">${t("threshold", { pass: state.settings.passScore })}</p>
       </div>
     </div>
-    ${g.copied ? `<p class="warn">${t("copiedWarn")}</p>` : ""}
+    ${warn}
     <p>${esc(g.overall_feedback)}</p>
-    ${g.missing_concepts?.length ? `<p><b>${t("missing")}</b> ${g.missing_concepts.map(esc).join(", ")}</p>` : ""}
+    ${g.missing_concepts?.length ? `<p><b>${missingLabel}</b> ${g.missing_concepts.map(esc).join(", ")}</p>` : ""}
     <div class="grows">${rows}</div>
     ${hist}
   </section>`;
@@ -388,8 +443,11 @@ document.addEventListener("click", (e) => {
     state.settings.lang = el.dataset.lang;
     save();
     render();
-  }
-  else if (action === "close-settings") closeSettings();
+  } else if (action === "set-mode") {
+    state.testMode = el.dataset.mode === "translate" ? "translate" : "retell";
+    save();
+    render();
+  } else if (action === "close-settings") closeSettings();
   else if (action === "reset-pending") {
     pending = null;
     render();
@@ -422,7 +480,9 @@ document.addEventListener("click", (e) => {
     const { topic, ucIndex } = r;
     run(`var:${topic.id}:${ucIndex}`, async () => {
       const uc = topic.useCases[ucIndex];
-      uc.variations = await generateVariations({ ...ai(), subject: topic.name, useCase: uc });
+      const genLang = state.settings.lang;
+      uc.variations = await generateVariations({ ...ai(), lang: genLang, subject: topic.name, useCase: uc });
+      uc.lang = genLang;
       uc.answers = {};
       save();
     });
@@ -430,33 +490,49 @@ document.addEventListener("click", (e) => {
     if (!requireKey()) return;
     const { topic, ucIndex, varIndex } = r;
     const uc = topic.useCases[ucIndex];
+    const mode = currentMode();
+    const { src, target } = variationLangs(topic, uc);
     const entry = (uc.answers[varIndex] ||= {});
-    const draft = entry.draft || {};
+    const store = getModeStore(entry, mode, true);
+    const draft = store.draft || {};
     const filled = START_KEYS.filter((k) => (draft[k] || "").trim().length > 0);
     if (filled.length < 5) {
       const missing = START_KEYS.filter((k) => !filled.includes(k)).map((k) => LABELS[k].name);
       return toast(t("fillFirst", { fields: missing.join(", ") }), "error");
     }
-    run(`grade:${topic.id}:${ucIndex}:${varIndex}`, async () => {
+    run(`grade:${topic.id}:${ucIndex}:${varIndex}:${mode}`, async () => {
       const variation = uc.variations[varIndex];
-      const grade = await gradeAnswer({
-        ...ai(),
-        subject: topic.name,
-        useCase: uc,
-        variation,
-        answer: draft,
-        similarity: similarity(draft, variation),
-      });
+      const grade =
+        mode === "translate"
+          ? await gradeTranslation({
+              ...ai(),
+              sourceLang: src,
+              targetLang: target,
+              subject: topic.name,
+              useCase: uc,
+              variation,
+              answer: draft,
+            })
+          : await gradeAnswer({
+              ...ai(),
+              subject: topic.name,
+              useCase: uc,
+              variation,
+              answer: draft,
+              similarity: similarity(draft, variation),
+            });
+      grade.mode = mode;
       grade.answer = { ...draft };
       grade.at = Date.now();
-      entry.grade = grade;
-      entry.history = [...(entry.history || []), grade.total];
+      store.grade = grade;
+      store.history = [...(store.history || []), grade.total];
       save();
       setTimeout(() => $(".grade")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
     });
   } else if (action === "clear-draft" && r.view === "usecase") {
     const entry = (r.topic.useCases[r.ucIndex].answers[r.varIndex] ||= {});
-    entry.draft = {};
+    const store = getModeStore(entry, currentMode(), true);
+    store.draft = {};
     save();
     render();
   } else if (action === "delete-topic") {
@@ -497,7 +573,8 @@ document.addEventListener("input", (e) => {
     const r = route();
     if (r.view !== "usecase") return;
     const entry = (r.topic.useCases[r.ucIndex].answers[r.varIndex] ||= {});
-    (entry.draft ||= {})[el.dataset.field] = el.value;
+    const store = getModeStore(entry, currentMode(), true);
+    (store.draft ||= {})[el.dataset.field] = el.value;
     saveSoon();
   } else if (el.id === "ucCount" && pending) {
     pending.count = parseInt(el.value, 10) || pending.count;

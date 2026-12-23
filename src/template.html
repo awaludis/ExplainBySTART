@@ -99,6 +99,11 @@ main{padding:1.6em 2em 4em;max-width:980px;width:100%}
 .hidden-note{background:#f8f9fa;border:1px dashed var(--line);border-radius:8px;padding:1em;color:var(--muted);text-align:center}
 
 /* Fields */
+.mode-switch{display:inline-flex;gap:4px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:4px;margin-bottom:.9em;max-width:100%;flex-wrap:wrap}
+.mode-switch button{border:0;background:transparent;color:var(--muted);font-weight:600;font-size:.88rem;padding:.45em .85em;border-radius:7px;transition:background .15s,color .15s}
+.mode-switch button:hover{color:var(--ink)}
+.mode-switch button.active{background:var(--brand);color:var(--brand-ink)}
+.mode-switch .badge{float:none;margin-left:.2em}
 .fields{display:flex;flex-direction:column;gap:.8em;margin:1em 0}
 .field{display:block;border-left:4px solid var(--k);padding-left:.8em}
 .flabel{display:block;font-weight:600;color:var(--k);margin-bottom:.25em}
