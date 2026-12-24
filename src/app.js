@@ -168,6 +168,7 @@ window.addEventListener("hashchange", () => {
 
 // Draf analisis di beranda (belum disimpan sebagai topik).
 let pending = null; // { subject, analysis, count }
+let historyQuery = "";
 
 // ================= Render =================
 function render() {
@@ -187,26 +188,41 @@ function render() {
 function renderChrome() {
   document.querySelectorAll("[data-i18n]").forEach((el) => (el.textContent = t(el.dataset.i18n)));
   document.querySelectorAll("[data-i18n-title]").forEach((el) => (el.title = t(el.dataset.i18nTitle)));
+  document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => (el.placeholder = t(el.dataset.i18nPlaceholder)));
   document.querySelectorAll("[data-action=set-lang]").forEach((el) => el.classList.toggle("active", el.dataset.lang === getLang()));
 }
 
 function renderSidebar() {
   const r = route();
   const activeId = r.topic?.id;
-  const items = state.order
-    .map((id) => state.topics[id])
-    .filter(Boolean)
-    .map((t) => {
-      const p = topicProgress(t);
-      return `<li class="${t.id === activeId ? "active" : ""}">
-        <a href="#/t/${t.id}"><span class="name">${esc(t.name)} ${langBadge(t.lang)}</span>
-        <span class="meta">${tr("topicMeta", { n: t.useCases.length, pct: p.pct })}</span>
+  const allTopics = state.order.map((id) => state.topics[id]).filter(Boolean);
+  const q = historyQuery.trim().toLowerCase();
+  const filtered = q
+    ? allTopics.filter((topic) =>
+        `${topic.name || ""} ${topic.input || ""} ${topic.description || ""}`.toLowerCase().includes(q)
+      )
+    : allTopics;
+
+  const countEl = $("#historyCount");
+  if (countEl) {
+    countEl.textContent = allTopics.length ? (q ? `${filtered.length}/${allTopics.length}` : `${allTopics.length}`) : "";
+  }
+  const clearBtn = $("#clearHistorySearch");
+  if (clearBtn) clearBtn.hidden = !historyQuery;
+
+  const items = filtered
+    .map((topic) => {
+      const p = topicProgress(topic);
+      return `<li class="${topic.id === activeId ? "active" : ""}">
+        <a href="#/t/${topic.id}"><span class="name">${esc(topic.name)} ${langBadge(topic.lang)}</span>
+        <span class="meta">${tr("topicMeta", { n: topic.useCases.length, pct: p.pct })}</span>
         <span class="bar"><span style="width:${p.pct}%"></span></span></a>
-        <button class="icon del" data-action="delete-topic" data-id="${t.id}" title="${tr("delete")}">✕</button>
+        <button class="icon del" data-action="delete-topic" data-id="${topic.id}" title="${tr("delete")}">✕</button>
       </li>`;
     })
     .join("");
-  $("#history").innerHTML = items || `<li class="empty">${t("noHistory")}</li>`;
+  const emptyText = allTopics.length && q ? esc(t("noSearchMatch", { q: historyQuery.trim() })) : t("noHistory");
+  $("#history").innerHTML = items || `<li class="empty">${emptyText}</li>`;
 }
 
 // ================= Sinkronisasi Google Sheets =================
@@ -617,7 +633,15 @@ document.addEventListener("click", (e) => {
     render();
   } else if (action === "sync-now") doFullSync({ silent: false });
   else if (action === "copy-script") copyAppsScript();
-  else if (action === "close-settings") closeSettings();
+  else if (action === "clear-search") {
+    historyQuery = "";
+    const inp = $("#historySearch");
+    if (inp) {
+      inp.value = "";
+      inp.focus();
+    }
+    renderSidebar();
+  } else if (action === "close-settings") closeSettings();
   else if (action === "reset-pending") {
     pending = null;
     render();
@@ -753,7 +777,10 @@ document.addEventListener("change", (e) => {
 // Simpan draf jawaban saat mengetik (tanpa render ulang agar kursor tidak hilang).
 document.addEventListener("input", (e) => {
   const el = e.target;
-  if (el.dataset.field) {
+  if (el.id === "historySearch") {
+    historyQuery = el.value;
+    renderSidebar();
+  } else if (el.dataset.field) {
     const r = route();
     if (r.view !== "usecase") return;
     const entry = (r.topic.useCases[r.ucIndex].answers[r.varIndex] ||= {});

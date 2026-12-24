@@ -35,8 +35,15 @@ h1 .lang-badge{font-size:.75rem}
 #modelBadge{font-size:.8rem;color:var(--muted);border:1px solid var(--line);border-radius:99px;padding:.15em .7em}
 .layout{display:grid;grid-template-columns:260px 1fr;min-height:calc(100vh - 54px)}
 aside{border-right:1px solid var(--line);background:#fff;padding:1em;display:flex;flex-direction:column;gap:.6em}
+.history-head{display:flex;align-items:center;justify-content:space-between;gap:.4em}
 aside h4{margin:.2em 0;font-size:.8rem;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
-#history{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:.3em;flex:1;overflow:auto}
+#historyCount{font-size:.75rem;color:var(--muted);font-weight:600}
+.history-search{position:relative;display:flex;align-items:center}
+.history-search input{width:100%;font:inherit;font-size:.88rem;padding:.45em 2em .45em .7em;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+.history-search input:focus{outline:2px solid var(--brand);outline-offset:-1px;background:#fff}
+.history-search .clear-search{position:absolute;right:.25em;border:0;background:transparent;color:var(--muted);padding:.2em .4em;font-size:.85rem;line-height:1}
+.history-search .clear-search[hidden]{display:none}
+#history{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:.3em;flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch}
 #history li{position:relative;border-radius:8px}
 #history li a{display:block;padding:.5em .6em;color:var(--ink);border-radius:8px}
 #history li.active a,#history li a:hover{background:#eef2ff}
@@ -157,7 +164,9 @@ dialog .small{font-weight:400}
 
 @media (max-width:760px){
   .layout{grid-template-columns:1fr}
-  aside{border-right:0;border-bottom:1px solid var(--line);max-height:240px}
+  aside{border-right:0;border-bottom:1px solid var(--line);max-height:none}
+  #history{flex:none;max-height:290px}
+  .history-search input{font-size:16px}
   main{padding:1em}
   .card.uc{grid-template-columns:1fr}
   .card.uc .num{display:none}
@@ -180,7 +189,14 @@ dialog .small{font-weight:400}
 <div class="layout">
   <aside>
     <a class="btn primary" href="#/" data-i18n="newSubject">+ Subjek baru</a>
-    <h4 data-i18n="history">Riwayat</h4>
+    <div class="history-head">
+      <h4 data-i18n="history">Riwayat</h4>
+      <span id="historyCount"></span>
+    </div>
+    <div class="history-search">
+      <input type="text" id="historySearch" data-i18n-placeholder="searchHistory" placeholder="Cari subjek…" autocomplete="off" spellcheck="false">
+      <button type="button" id="clearHistorySearch" class="clear-search" data-action="clear-search" data-i18n-title="clearSearch" title="Hapus pencarian" hidden>✕</button>
+    </div>
     <ul id="history"></ul>
     <div id="syncBar"></div>
     <div class="row">
