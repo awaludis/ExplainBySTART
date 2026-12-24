@@ -31,11 +31,29 @@ Fitur lain:
 - **Tampilkan label START**: paragraf dipecah per elemen dengan warna.
 - **Riwayat skor** per variasi dan progres per topik.
 - **Ekspor/Impor** data ke file JSON sebagai cadangan.
+- **Sinkronisasi Google Sheets (opsional)**: simpan topik, jawaban, dan nilai ke Google Sheet pribadi melalui Google Apps Script agar data bisa diakses dan disinkronkan otomatis lintas perangkat (laptop, HP, tablet).
+
+## Sinkronisasi ke Google Sheets
+
+Agar data yang sama muncul di perangkat lain:
+
+1. Buat atau buka Google Sheet di Google Drive Anda.
+2. Klik **Extensions (Ekstensi) → Apps Script**.
+3. Hapus isi editor, salin seluruh isi [`google-apps-script.gs`](google-apps-script.gs) (atau klik tombol **Salin Script Apps Script** di menu Pengaturan aplikasi), tempel, lalu simpan.
+   *(Opsional: isi `SECRET_TOKEN` di bagian atas script dengan PIN rahasia Anda.)*
+4. Klik **Deploy → New deployment**, pilih jenis **Web app**:
+   - **Execute as**: `Me`
+   - **Who has access**: `Anyone`
+5. Klik **Deploy**, izinkan akses, lalu salin **URL Web App** (berakhiran `/exec`) ke **Pengaturan → Sinkronisasi Google Sheets** di semua perangkat Anda.
+
+Di dalam Google Sheet akan terbuat 2 tab secara otomatis:
+- **`Ringkasan`**: tabel progres tiap topik yang mudah dibaca langsung di Google Sheets.
+- **`ExplainBySTART_Data`**: data lengkap (dipecah per 40.000 karakter agar aman dari batas 50.000 karakter/sel Google Sheets).
 
 ## Data dan privasi
 
-- Semua data (topik, jawaban, nilai, API key) disimpan **hanya di browser Anda** (`localStorage`). Tidak ada login dan tidak ada server sendiri.
-- API key hanya dikirim ke `api.anthropic.com`. File ekspor **tidak** menyertakan API key.
+- Semua data disimpan secara lokal di browser (`localStorage`), dan jika Google Sheets dihubungkan, data topik/jawaban/nilai ikut disinkronkan ke Google Sheet pribadi Anda.
+- **API key Claude tidak pernah dikirim ke Google Sheets** dan tidak disertakan di file ekspor JSON; API key hanya dikirim ke `api.anthropic.com`.
 - Karena API key disimpan di browser, pakai aplikasi ini di perangkat pribadi, jangan di komputer umum.
 
 ## Model
@@ -53,6 +71,8 @@ npm run build
 ```
 
 - `src/ai.js`: prompt dan panggilan ke Claude API (keluaran JSON terstruktur)
+- `src/sync.js`: sinkronisasi & penggabungan data lintas perangkat dengan Google Sheets
+- `google-apps-script.gs`: script backend Google Apps Script untuk dipasang di Google Sheet
 - `src/i18n.js`: teks tampilan dalam Bahasa Indonesia dan English
 - `src/app.js`: antarmuka, routing, penyimpanan lokal
 - `src/template.html`: HTML dan CSS

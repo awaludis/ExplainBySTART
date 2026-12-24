@@ -1,15 +1,18 @@
 import { MODELS, START_KEYS, analyzeSubject, generateUseCases, generateVariations, gradeAnswer, gradeTranslation } from "./ai.js";
 import { t, setLang, getLang, detectLang, LANGS } from "./i18n.js";
+import { APPS_SCRIPT_CODE, validateSheetUrl, syncNow, pushState } from "./sync.js";
 // Alias penerjemah untuk fungsi yang memakai nama variabel `t` untuk topik.
 const tr = t;
 
 // ================= Penyimpanan lokal =================
 const LS_KEY = "explainbystart.v1";
 const defaultState = () => ({
-  settings: { apiKey: "", model: MODELS[0].id, passScore: 70, lang: detectLang() },
+  settings: { apiKey: "", model: MODELS[0].id, passScore: 70, lang: detectLang(), sheetUrl: "", sheetToken: "" },
   testMode: "retell", // "translate" | "retell"
   topics: {}, // id -> topic
   order: [], // id topik, terbaru di depan
+  deleted: {}, // id -> timestamp hapus (untuk sinkronisasi lintas perangkat)
+  syncRevision: 0,
 });
 
 let state = load();
@@ -18,7 +21,12 @@ function load() {
     const raw = localStorage.getItem(LS_KEY);
     if (!raw) return defaultState();
     const s = JSON.parse(raw);
-    return { ...defaultState(), ...s, settings: { ...defaultState().settings, ...s.settings } };
+    return {
+      ...defaultState(),
+      ...s,
+      settings: { ...defaultState().settings, ...s.settings },
+      deleted: s.deleted && typeof s.deleted === "object" ? s.deleted : {},
+    };
   } catch {
     return defaultState();
   }
@@ -166,6 +174,7 @@ function render() {
   setLang(state.settings.lang);
   renderChrome();
   renderSidebar();
+  renderSyncBar();
   const r = route();
   const main = $("#main");
   if (r.view === "home") main.innerHTML = homeView();
@@ -198,6 +207,144 @@ function renderSidebar() {
     })
     .join("");
   $("#history").innerHTML = items || `<li class="empty">${t("noHistory")}</li>`;
+}
+
+// ================= Sinkronisasi Google Sheets =================
+let syncState = { status: "idle", time: "", error: "" };
+let syncTimer;
+let syncInFlight = false;
+let syncQueued = false;
+
+function formatNow() {
+  const d = new Date();
+  return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+}
+
+function renderSyncBar() {
+  const box = $("#syncBar");
+  if (!box) return;
+  if (!state.settings.sheetUrl) {
+    box.innerHTML = "";
+    return;
+  }
+  let label = t("syncIdle");
+  if (syncState.status === "syncing") label = t("syncing");
+  else if (syncState.status === "pending") label = t("syncPending");
+  else if (syncState.status === "ok") label = t("syncOk", { time: syncState.time });
+  else if (syncState.status === "error") label = t("syncErr");
+
+  box.innerHTML = `<div class="sync-bar ${syncState.status}" title="${esc(syncState.error || label)}">
+    <span class="sync-status"><span class="sync-dot"></span><span>${esc(label)}</span></span>
+    <button type="button" data-action="sync-now" ${syncState.status === "syncing" ? "disabled" : ""}>${t("syncNow")}</button>
+  </div>`;
+}
+
+function applyMerged(merged, revision) {
+  state.topics = merged.topics;
+  state.order = merged.order;
+  state.deleted = merged.deleted;
+  state.syncRevision = revision;
+  save();
+}
+
+function schedulePush(delay = 1200) {
+  if (!state.settings.sheetUrl) return;
+  clearTimeout(syncTimer);
+  if (!syncInFlight) {
+    syncState.status = "pending";
+    syncState.error = "";
+    renderSyncBar();
+  }
+  syncTimer = setTimeout(doPush, delay);
+}
+
+async function doPush() {
+  const url = state.settings.sheetUrl;
+  if (!url) return;
+  if (syncInFlight) {
+    syncQueued = true;
+    return;
+  }
+  syncInFlight = true;
+  syncState = { status: "syncing", time: syncState.time, error: "" };
+  renderSyncBar();
+  try {
+    const res = await pushState({
+      url,
+      token: state.settings.sheetToken,
+      localState: state,
+      baseRevision: state.syncRevision,
+      passScore: state.settings.passScore,
+    });
+    applyMerged(res.merged, res.revision);
+    syncState = { status: "ok", time: formatNow(), error: "" };
+    if (res.hadConflict) render();
+    else renderSyncBar();
+  } catch (e) {
+    syncState = { status: "error", time: "", error: e.message || String(e) };
+    renderSyncBar();
+  } finally {
+    syncInFlight = false;
+    if (syncQueued) {
+      syncQueued = false;
+      schedulePush(500);
+    }
+  }
+}
+
+async function doFullSync({ silent = false } = {}) {
+  const url = state.settings.sheetUrl;
+  if (!url || syncInFlight) return;
+  clearTimeout(syncTimer);
+  syncInFlight = true;
+  syncState = { status: "syncing", time: syncState.time, error: "" };
+  renderSyncBar();
+  try {
+    const res = await syncNow({
+      url,
+      token: state.settings.sheetToken,
+      localState: state,
+      passScore: state.settings.passScore,
+    });
+    applyMerged(res.merged, res.revision);
+    syncState = { status: "ok", time: formatNow(), error: "" };
+    if (res.changedLocal || !silent) render();
+    else renderSyncBar();
+    if (!silent) toast(t("syncSuccessToast", { n: state.order.length }));
+  } catch (e) {
+    const msg = e.message || String(e);
+    syncState = { status: "error", time: "", error: msg };
+    renderSyncBar();
+    if (!silent) toast(msg, "error");
+  } finally {
+    syncInFlight = false;
+    if (syncQueued) {
+      syncQueued = false;
+      schedulePush(500);
+    }
+  }
+}
+
+async function copyAppsScript() {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(APPS_SCRIPT_CODE);
+      toast(t("scriptCopied"));
+      return;
+    }
+  } catch {}
+  const box = $("#scriptBox");
+  if (box) {
+    box.focus();
+    box.select();
+    try {
+      if (document.execCommand("copy")) {
+        toast(t("scriptCopied"));
+        return;
+      }
+    } catch {}
+  }
+  toast(t("scriptCopyFailed"), "error");
 }
 
 function homeView() {
@@ -420,15 +567,36 @@ document.addEventListener("submit", (e) => {
   if (e.target.id === "settingsForm") {
     e.preventDefault();
     const f = e.target;
+    let sheetUrl = "";
+    try {
+      sheetUrl = validateSheetUrl(f.sheetUrl.value) || "";
+    } catch (err) {
+      return toast(err.message || String(err), "error");
+    }
+    const prevUrl = state.settings.sheetUrl || "";
+    const prevToken = state.settings.sheetToken || "";
+    const sheetToken = f.sheetToken.value.trim();
+
     state.settings.apiKey = f.apiKey.value.trim();
     state.settings.model = f.model.value;
     state.settings.passScore = Math.min(100, Math.max(1, parseInt(f.passScore.value, 10) || 70));
     state.settings.lang = f.lang.value;
+    state.settings.sheetUrl = sheetUrl;
+    state.settings.sheetToken = sheetToken;
+
+    if (sheetUrl !== prevUrl) {
+      state.syncRevision = 0;
+      syncState = { status: "idle", time: "", error: "" };
+    }
+
     save();
     closeSettings();
     setLang(state.settings.lang);
     toast(t("saved"));
     render();
+    if (sheetUrl && (sheetUrl !== prevUrl || sheetToken !== prevToken)) {
+      doFullSync({ silent: false });
+    }
   }
 });
 
@@ -447,7 +615,9 @@ document.addEventListener("click", (e) => {
     state.testMode = el.dataset.mode === "translate" ? "translate" : "retell";
     save();
     render();
-  } else if (action === "close-settings") closeSettings();
+  } else if (action === "sync-now") doFullSync({ silent: false });
+  else if (action === "copy-script") copyAppsScript();
+  else if (action === "close-settings") closeSettings();
   else if (action === "reset-pending") {
     pending = null;
     render();
@@ -460,6 +630,7 @@ document.addEventListener("click", (e) => {
       const a = pending.analysis;
       const list = await generateUseCases({ ...ai(), subject: a.canonical_name, description: a.description, count });
       const id = uid();
+      const now = Date.now();
       state.topics[id] = {
         id,
         name: a.canonical_name,
@@ -467,11 +638,14 @@ document.addEventListener("click", (e) => {
         lang: state.settings.lang,
         description: a.description,
         recommendation: { count: a.recommended_count, reason: a.reason },
-        createdAt: Date.now(),
+        createdAt: now,
+        updatedAt: now,
         useCases: list.map((u) => ({ ...u, variations: null, answers: {} })),
       };
+      delete state.deleted[id];
       state.order.unshift(id);
       save();
+      schedulePush(400);
       pending = null;
       location.hash = `#/t/${id}`;
     });
@@ -484,7 +658,9 @@ document.addEventListener("click", (e) => {
       uc.variations = await generateVariations({ ...ai(), lang: genLang, subject: topic.name, useCase: uc });
       uc.lang = genLang;
       uc.answers = {};
+      topic.updatedAt = Date.now();
       save();
+      schedulePush(400);
     });
   } else if (action === "grade" && r.view === "usecase") {
     if (!requireKey()) return;
@@ -526,14 +702,18 @@ document.addEventListener("click", (e) => {
       grade.at = Date.now();
       store.grade = grade;
       store.history = [...(store.history || []), grade.total];
+      topic.updatedAt = Date.now();
       save();
+      schedulePush(400);
       setTimeout(() => $(".grade")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
     });
   } else if (action === "clear-draft" && r.view === "usecase") {
     const entry = (r.topic.useCases[r.ucIndex].answers[r.varIndex] ||= {});
     const store = getModeStore(entry, currentMode(), true);
     store.draft = {};
+    r.topic.updatedAt = Date.now();
     save();
+    schedulePush(800);
     render();
   } else if (action === "delete-topic") {
     e.preventDefault();
@@ -541,7 +721,9 @@ document.addEventListener("click", (e) => {
     if (!topic || !confirm(t("confirmDelete", { name: topic.name }))) return;
     delete state.topics[topic.id];
     state.order = state.order.filter((id) => id !== topic.id);
+    state.deleted[topic.id] = Date.now();
     save();
+    schedulePush(400);
     if (r.topic?.id === topic.id) location.hash = "#/";
     render();
   } else if (action === "export") exportData();
@@ -558,7 +740,9 @@ document.addEventListener("change", (e) => {
   } else if (el.dataset.action === "toggle-hide" && r.view === "usecase") {
     const entry = (r.topic.useCases[r.ucIndex].answers[r.varIndex] ||= {});
     entry.hideParagraph = el.checked;
+    r.topic.updatedAt = Date.now();
     save();
+    schedulePush(1200);
     render();
   } else if (el.id === "importFile" && el.files[0]) {
     importData(el.files[0]);
@@ -575,7 +759,9 @@ document.addEventListener("input", (e) => {
     const entry = (r.topic.useCases[r.ucIndex].answers[r.varIndex] ||= {});
     const store = getModeStore(entry, currentMode(), true);
     (store.draft ||= {})[el.dataset.field] = el.value;
+    r.topic.updatedAt = Date.now();
     saveSoon();
+    schedulePush(2000);
   } else if (el.id === "ucCount" && pending) {
     pending.count = parseInt(el.value, 10) || pending.count;
   }
@@ -599,6 +785,28 @@ function openSettings() {
     <label>${t("passScore")}
       <input type="number" name="passScore" min="1" max="100" value="${s.passScore}">
     </label>
+    <div class="sheet-section">
+      <h3>${t("sheetSection")}</h3>
+      <label>${t("sheetUrl")}
+        <input type="url" name="sheetUrl" value="${esc(s.sheetUrl || "")}" placeholder="${esc(t("sheetUrlPlaceholder"))}" autocomplete="off">
+        <span class="muted small">${t("sheetUrlNote")}</span>
+      </label>
+      <label>${t("sheetToken")}
+        <input type="password" name="sheetToken" value="${esc(s.sheetToken || "")}" placeholder="${esc(t("sheetTokenPlaceholder"))}" autocomplete="off">
+      </label>
+      <details class="guide">
+        <summary>${t("sheetGuideTitle")}</summary>
+        <ol>
+          <li>${esc(t("sheetGuideStep1"))}</li>
+          <li>${esc(t("sheetGuideStep2"))}</li>
+          <li>${esc(t("sheetGuideStep3"))}</li>
+          <li>${esc(t("sheetGuideStep4"))}</li>
+          <li>${esc(t("sheetGuideStep5"))}</li>
+        </ol>
+        <button type="button" data-action="copy-script">${t("copyScript")}</button>
+        <textarea id="scriptBox" class="script-box" readonly>${esc(APPS_SCRIPT_CODE)}</textarea>
+      </details>
+    </div>
     <div class="row">
       <button class="primary">${t("save")}</button>
       <button type="button" class="ghost" data-action="close-settings">${t("close")}</button>
@@ -611,7 +819,7 @@ function closeSettings() {
 
 // ================= Ekspor / impor =================
 function exportData() {
-  const data = { ...state, settings: { ...state.settings, apiKey: "" } };
+  const data = { ...state, settings: { ...state.settings, apiKey: "", sheetToken: "" } };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -626,12 +834,16 @@ async function importData(file) {
     let added = 0;
     for (const id of data.order) {
       if (data.topics[id] && !state.topics[id]) {
-        state.topics[id] = data.topics[id];
+        const topic = data.topics[id];
+        topic.updatedAt = topic.updatedAt || topic.createdAt || Date.now();
+        state.topics[id] = topic;
+        delete state.deleted[id];
         state.order.push(id);
         added++;
       }
     }
     save();
+    if (added > 0) schedulePush(400);
     render();
     toast(t("imported", { n: added }));
   } catch (e) {
@@ -642,4 +854,5 @@ async function importData(file) {
 // ================= Mulai =================
 setLang(state.settings.lang);
 render();
+if (state.settings.sheetUrl) doFullSync({ silent: true });
 if (!state.settings.apiKey) setTimeout(openSettings, 300);

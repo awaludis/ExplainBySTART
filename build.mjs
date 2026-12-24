@@ -33,6 +33,7 @@ const result = await build({
   minify: true,
   write: false,
   legalComments: "none",
+  loader: { ".gs": "text" },
   plugins: [safariRegexFix],
 });
 const js = result.outputFiles[0].text.replace(/<\/script/gi, "<\\/script");
