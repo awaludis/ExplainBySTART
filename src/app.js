@@ -1,4 +1,15 @@
-import { MODELS, START_KEYS, analyzeSubject, generateUseCases, generateVariations, gradeAnswer, gradeTranslation } from "./ai.js";
+import {
+  PROVIDERS,
+  MODELS,
+  GEMINI_MODELS,
+  CUSTOM_PRESETS,
+  START_KEYS,
+  analyzeSubject,
+  generateUseCases,
+  generateVariations,
+  gradeAnswer,
+  gradeTranslation,
+} from "./ai.js";
 import { t, setLang, getLang, detectLang, LANGS } from "./i18n.js";
 import { APPS_SCRIPT_CODE, validateSheetUrl, syncNow, pushState } from "./sync.js";
 // Alias penerjemah untuk fungsi yang memakai nama variabel `t` untuk topik.
@@ -7,7 +18,20 @@ const tr = t;
 // ================= Penyimpanan lokal =================
 const LS_KEY = "explainbystart.v1";
 const defaultState = () => ({
-  settings: { apiKey: "", model: MODELS[0].id, passScore: 70, lang: detectLang(), sheetUrl: "", sheetToken: "" },
+  settings: {
+    provider: "claude",
+    apiKey: "",
+    model: MODELS[0].id,
+    geminiApiKey: "",
+    geminiModel: GEMINI_MODELS[0].id,
+    customBaseUrl: "",
+    customApiKey: "",
+    customModel: "",
+    passScore: 70,
+    lang: detectLang(),
+    sheetUrl: "",
+    sheetToken: "",
+  },
   testMode: "retell", // "translate" | "retell"
   topics: {}, // id -> topic
   order: [], // id topik, terbaru di depan
@@ -122,15 +146,74 @@ function topicProgress(t) {
   return { done, total, pct: total ? Math.round((done / total) * 100) : 0 };
 }
 
+function activeProvider() {
+  const p = state.settings.provider;
+  return PROVIDERS.some((x) => x.id === p) ? p : "claude";
+}
+function hasActiveConfig() {
+  const p = activeProvider();
+  if (p === "gemini") return !!state.settings.geminiApiKey;
+  if (p === "custom") return !!(state.settings.customBaseUrl && state.settings.customModel);
+  return !!state.settings.apiKey;
+}
 function requireKey() {
-  if (!state.settings.apiKey) {
+  const p = activeProvider();
+  if (p === "gemini" && !state.settings.geminiApiKey) {
+    toast(t("needGeminiKey"), "error");
+    openSettings();
+    return false;
+  }
+  if (p === "custom" && (!state.settings.customBaseUrl || !state.settings.customModel)) {
+    toast(t("needCustomConfig"), "error");
+    openSettings();
+    return false;
+  }
+  if (p === "claude" && !state.settings.apiKey) {
     toast(t("needKey"), "error");
     openSettings();
     return false;
   }
   return true;
 }
-const ai = () => ({ apiKey: state.settings.apiKey, model: state.settings.model, lang: state.settings.lang });
+function ai() {
+  const p = activeProvider();
+  const lang = state.settings.lang;
+  if (p === "gemini") {
+    return {
+      provider: "gemini",
+      apiKey: state.settings.geminiApiKey,
+      model: state.settings.geminiModel || GEMINI_MODELS[0].id,
+      lang,
+    };
+  }
+  if (p === "custom") {
+    return {
+      provider: "custom",
+      apiKey: state.settings.customApiKey || "",
+      model: state.settings.customModel || "",
+      baseUrl: state.settings.customBaseUrl || "",
+      lang,
+    };
+  }
+  return {
+    provider: "claude",
+    apiKey: state.settings.apiKey,
+    model: state.settings.model || MODELS[0].id,
+    lang,
+  };
+}
+function activeModelLabel() {
+  const p = activeProvider();
+  if (p === "gemini") {
+    const id = state.settings.geminiModel || GEMINI_MODELS[0].id;
+    return GEMINI_MODELS.find((m) => m.id === id)?.name || id;
+  }
+  if (p === "custom") {
+    return state.settings.customModel || "Custom API";
+  }
+  const id = state.settings.model || MODELS[0].id;
+  return MODELS.find((m) => m.id === id)?.name || id;
+}
 const langBadge = (lang) => (lang && LANGS[lang] ? `<span class="lang-badge">${LANGS[lang].short}</span>` : "");
 
 // Status proses yang sedang berjalan (agar tombol tidak diklik dua kali).
@@ -181,7 +264,7 @@ function render() {
   if (r.view === "home") main.innerHTML = homeView();
   else if (r.view === "topic") main.innerHTML = topicView(r.topic);
   else main.innerHTML = useCaseView(r.topic, r.ucIndex, r.varIndex);
-  $("#modelBadge").textContent = MODELS.find((m) => m.id === state.settings.model)?.name || state.settings.model;
+  $("#modelBadge").textContent = activeModelLabel();
 }
 
 // Teks statis di kerangka halaman (header & sidebar).
@@ -593,8 +676,14 @@ document.addEventListener("submit", (e) => {
     const prevToken = state.settings.sheetToken || "";
     const sheetToken = f.sheetToken.value.trim();
 
+    state.settings.provider = f.provider.value;
     state.settings.apiKey = f.apiKey.value.trim();
     state.settings.model = f.model.value;
+    state.settings.geminiApiKey = f.geminiApiKey.value.trim();
+    state.settings.geminiModel = f.geminiModel.value;
+    state.settings.customBaseUrl = f.customBaseUrl.value.trim();
+    state.settings.customModel = f.customModel.value.trim();
+    state.settings.customApiKey = f.customApiKey.value.trim();
     state.settings.passScore = Math.min(100, Math.max(1, parseInt(f.passScore.value, 10) || 70));
     state.settings.lang = f.lang.value;
     state.settings.sheetUrl = sheetUrl;
@@ -633,7 +722,14 @@ document.addEventListener("click", (e) => {
     render();
   } else if (action === "sync-now") doFullSync({ silent: false });
   else if (action === "copy-script") copyAppsScript();
-  else if (action === "clear-search") {
+  else if (action === "apply-preset") {
+    const preset = CUSTOM_PRESETS.find((p) => p.id === el.dataset.preset);
+    const f = $("#settingsForm");
+    if (preset && f) {
+      f.customBaseUrl.value = preset.baseUrl;
+      f.customModel.value = preset.model;
+    }
+  } else if (action === "clear-search") {
     historyQuery = "";
     const inp = $("#historySearch");
     if (inp) {
@@ -757,7 +853,9 @@ document.addEventListener("click", (e) => {
 document.addEventListener("change", (e) => {
   const el = e.target;
   const r = route();
-  if (el.dataset.action === "toggle-labels") {
+  if (el.name === "provider" && el.form?.id === "settingsForm") {
+    toggleProviderPanels(el.value);
+  } else if (el.dataset.action === "toggle-labels") {
     state.showLabels = el.checked;
     save();
     render();
@@ -795,20 +893,63 @@ document.addEventListener("input", (e) => {
 });
 
 // ================= Pengaturan =================
+function toggleProviderPanels(provider) {
+  document.querySelectorAll("[data-provider-panel]").forEach((el) => {
+    el.hidden = el.dataset.providerPanel !== provider;
+  });
+}
+
 function openSettings() {
   const s = state.settings;
+  const prov = activeProvider();
+  const presetBtns = CUSTOM_PRESETS.map(
+    (p) => `<button type="button" data-action="apply-preset" data-preset="${p.id}">${esc(p.name)}</button>`
+  ).join("");
+
   $("#settingsForm").innerHTML = `
     <h2>${t("settings")}</h2>
     <label>${t("language")}
       <select name="lang">${Object.entries(LANGS).map(([k, v]) => `<option value="${k}" ${k === s.lang ? "selected" : ""}>${esc(v.label)}</option>`).join("")}</select>
     </label>
-    <label>${t("apiKey")}
-      <input type="password" name="apiKey" value="${esc(s.apiKey)}" placeholder="sk-ant-…" autocomplete="off">
-      <span class="muted small">${t("apiKeyNote")}</span>
+    <label>${t("provider")}
+      <select name="provider">${PROVIDERS.map((p) => `<option value="${p.id}" ${p.id === prov ? "selected" : ""}>${esc(t(p.labelKey))}</option>`).join("")}</select>
     </label>
-    <label>${t("model")}
-      <select name="model">${MODELS.map((m) => `<option value="${m.id}" ${m.id === s.model ? "selected" : ""}>${esc(t(m.labelKey))}</option>`).join("")}</select>
-    </label>
+
+    <div class="provider-panel" data-provider-panel="claude" ${prov !== "claude" ? "hidden" : ""}>
+      <label>${t("apiKey")}
+        <input type="password" name="apiKey" value="${esc(s.apiKey)}" placeholder="sk-ant-…" autocomplete="new-password">
+        <span class="muted small">${t("apiKeyNote")}</span>
+      </label>
+      <label>${t("model")}
+        <select name="model">${MODELS.map((m) => `<option value="${m.id}" ${m.id === s.model ? "selected" : ""}>${esc(t(m.labelKey))}</option>`).join("")}</select>
+      </label>
+    </div>
+
+    <div class="provider-panel" data-provider-panel="gemini" ${prov !== "gemini" ? "hidden" : ""}>
+      <label>${t("geminiApiKey")}
+        <input type="password" name="geminiApiKey" value="${esc(s.geminiApiKey || "")}" placeholder="AIza…" autocomplete="new-password">
+        <span class="muted small">${t("geminiApiKeyNote")}</span>
+      </label>
+      <label>${t("model")}
+        <select name="geminiModel">${GEMINI_MODELS.map((m) => `<option value="${m.id}" ${m.id === (s.geminiModel || GEMINI_MODELS[0].id) ? "selected" : ""}>${esc(t(m.labelKey))}</option>`).join("")}</select>
+      </label>
+    </div>
+
+    <div class="provider-panel" data-provider-panel="custom" ${prov !== "custom" ? "hidden" : ""}>
+      <div class="presets"><span>${t("customPresets")}</span>${presetBtns}</div>
+      <label>${t("customBaseUrl")}
+        <input type="url" name="customBaseUrl" value="${esc(s.customBaseUrl || "")}" placeholder="${esc(t("customBaseUrlPlaceholder"))}" autocomplete="off">
+        <span class="muted small">${t("customBaseUrlNote")}</span>
+      </label>
+      <label>${t("customModel")}
+        <input type="text" name="customModel" value="${esc(s.customModel || "")}" placeholder="${esc(t("customModelPlaceholder"))}" autocomplete="off">
+      </label>
+      <label>${t("customApiKey")}
+        <input type="password" name="customApiKey" value="${esc(s.customApiKey || "")}" placeholder="sk-…" autocomplete="new-password">
+        <span class="muted small">${t("customApiKeyNote")}</span>
+      </label>
+    </div>
+
     <label>${t("passScore")}
       <input type="number" name="passScore" min="1" max="100" value="${s.passScore}">
     </label>
@@ -819,7 +960,7 @@ function openSettings() {
         <span class="muted small">${t("sheetUrlNote")}</span>
       </label>
       <label>${t("sheetToken")}
-        <input type="password" name="sheetToken" value="${esc(s.sheetToken || "")}" placeholder="${esc(t("sheetTokenPlaceholder"))}" autocomplete="off">
+        <input type="password" name="sheetToken" value="${esc(s.sheetToken || "")}" placeholder="${esc(t("sheetTokenPlaceholder"))}" autocomplete="new-password">
       </label>
       <details class="guide">
         <summary>${t("sheetGuideTitle")}</summary>
@@ -846,7 +987,10 @@ function closeSettings() {
 
 // ================= Ekspor / impor =================
 function exportData() {
-  const data = { ...state, settings: { ...state.settings, apiKey: "", sheetToken: "" } };
+  const data = {
+    ...state,
+    settings: { ...state.settings, apiKey: "", geminiApiKey: "", customApiKey: "", sheetToken: "" },
+  };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -882,4 +1026,4 @@ async function importData(file) {
 setLang(state.settings.lang);
 render();
 if (state.settings.sheetUrl) doFullSync({ silent: true });
-if (!state.settings.apiKey) setTimeout(openSettings, 300);
+if (!hasActiveConfig()) setTimeout(openSettings, 300);

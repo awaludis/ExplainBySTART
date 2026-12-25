@@ -20,16 +20,19 @@ Ketik nama tool, teknologi, konsep, atau benda (misalnya "GitLab"). Aplikasi lal
 ## Cara memakai
 
 1. Buka `index.html` di browser (cukup klik dua kali, tanpa server).
-2. Isi **API key Claude** di Pengaturan. Buat key di <https://platform.claude.com>.
+2. Pilih **Provider AI** dan isi API key di Pengaturan:
+   - **Claude (Anthropic)** — buat key di <https://platform.claude.com>
+   - **Google Gemini (Google AI Studio)** — buat key gratis di <https://aistudio.google.com>
+   - **Custom (OpenAI-compatible)** — isi Base URL & Nama Model sendiri (tersedia preset cepat untuk OpenAI, OpenRouter, Groq, DeepSeek, dan Ollama lokal)
 3. Ketik subjek, klik **Analisis**, pilih jumlah use case, lalu mulai belajar.
 
 Fitur lain:
 - **Pilihan bahasa: Bahasa Indonesia / English.** Tombol **ID | EN** di kanan atas (atau di Pengaturan) mengganti bahasa tampilan
-  sekaligus bahasa konten yang dibuat Claude (analisis, use case, paragraf START, dan umpan balik penilaian).
+  sekaligus bahasa konten yang dibuat AI (analisis, use case, paragraf START, dan umpan balik penilaian).
   Konten yang sudah dibuat tetap dalam bahasa aslinya; setiap topik diberi label bahasa (ID/EN).
 - **Mode uji**: sembunyikan paragraf saat menulis, supaya Anda menjawab dari ingatan.
 - **Tampilkan label START**: paragraf dipecah per elemen dengan warna.
-- **Riwayat skor** per variasi dan progres per topik.
+- **Riwayat skor** per variasi, pencarian subjek di Riwayat, dan progres per topik.
 - **Ekspor/Impor** data ke file JSON sebagai cadangan.
 - **Sinkronisasi Google Sheets (opsional)**: simpan topik, jawaban, dan nilai ke Google Sheet pribadi melalui Google Apps Script agar data bisa diakses dan disinkronkan otomatis lintas perangkat (laptop, HP, tablet).
 
@@ -53,13 +56,16 @@ Di dalam Google Sheet akan terbuat 2 tab secara otomatis:
 ## Data dan privasi
 
 - Semua data disimpan secara lokal di browser (`localStorage`), dan jika Google Sheets dihubungkan, data topik/jawaban/nilai ikut disinkronkan ke Google Sheet pribadi Anda.
-- **API key Claude tidak pernah dikirim ke Google Sheets** dan tidak disertakan di file ekspor JSON; API key hanya dikirim ke `api.anthropic.com`.
+- **Semua API key (Claude, Gemini, Custom) tidak pernah dikirim ke Google Sheets** dan tidak disertakan di file ekspor JSON; masing-masing API key hanya dikirim langsung ke endpoint provider yang Anda pilih.
 - Karena API key disimpan di browser, pakai aplikasi ini di perangkat pribadi, jangan di komputer umum.
 
-## Model
+## Provider & Model
 
-Default **Claude Opus 5.5**. Bisa diganti ke Sonnet 5.5 atau Haiku 5.5 (lebih hemat) di Pengaturan.
-Setiap analisis, daftar use case, 5 variasi, dan penilaian adalah satu panggilan API yang ditagih ke akun API Anda.
+- **Claude**: Opus 5.5 (default), Sonnet 5.5, Haiku 5.5
+- **Google Gemini**: Gemini Helium (free tier & berbayar), Gemini 3.5 Flash-Lite (free tier & berbayar), Gemini Neon, Gemini Carbon
+- **Custom (OpenAI-compatible)**: endpoint dan model bebas (OpenAI, OpenRouter, Groq, DeepSeek, Ollama lokal, dll.)
+
+Setiap analisis, daftar use case, 5 variasi, dan penilaian adalah satu panggilan API ke provider yang aktif.
 
 ## Pengembangan
 
@@ -70,7 +76,7 @@ npm install
 npm run build
 ```
 
-- `src/ai.js`: prompt dan panggilan ke Claude API (keluaran JSON terstruktur)
+- `src/ai.js`: prompt dan panggilan ke AI API (Claude, Google Gemini, Custom OpenAI-compatible dengan keluaran JSON terstruktur)
 - `src/sync.js`: sinkronisasi & penggabungan data lintas perangkat dengan Google Sheets
 - `google-apps-script.gs`: script backend Google Apps Script untuk dipasang di Google Sheet
 - `src/i18n.js`: teks tampilan dalam Bahasa Indonesia dan English

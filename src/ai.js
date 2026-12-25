@@ -1,6 +1,12 @@
-// Semua panggilan ke Claude API ada di file ini.
+// Semua panggilan ke AI API (Claude, Google Gemini, Custom OpenAI-compatible) ada di file ini.
 import Anthropic from "@anthropic-ai/sdk";
 import { t, LANGS } from "./i18n.js";
+
+export const PROVIDERS = [
+  { id: "claude", labelKey: "provider_claude" },
+  { id: "gemini", labelKey: "provider_gemini" },
+  { id: "custom", labelKey: "provider_custom" },
+];
 
 export const MODELS = [
   { id: "claude-opus-5-5", name: "Claude Opus 5.5", labelKey: "model_opus" },
@@ -8,7 +14,22 @@ export const MODELS = [
   { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", labelKey: "model_haiku" },
 ];
 
-// Model yang mendukung fallback sisi server saat permintaan ditolak filter keamanan.
+export const GEMINI_MODELS = [
+  { id: "gemini-helium", name: "Gemini Helium", labelKey: "model_gemini_helium" },
+  { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash-Lite", labelKey: "model_gemini_flash_lite" },
+  { id: "gemini-4-neon", name: "Gemini Neon", labelKey: "model_gemini_neon" },
+  { id: "gemini-4-carbon", name: "Gemini Carbon", labelKey: "model_gemini_carbon" },
+];
+
+export const CUSTOM_PRESETS = [
+  { id: "openai", name: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+  { id: "openrouter", name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini" },
+  { id: "groq", name: "Groq", baseUrl: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile" },
+  { id: "deepseek", name: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+  { id: "ollama", name: "Ollama", baseUrl: "http://localhost:11434/v1", model: "llama3.2" },
+];
+
+// Model Claude yang mendukung fallback sisi server saat permintaan ditolak filter keamanan.
 const FALLBACK_MODELS = new Set(["claude-opus-5-5", "claude-sonnet-5-5"]);
 
 export const START_KEYS = ["situation", "threat", "action", "result", "lesson"];
@@ -27,13 +48,42 @@ The START method used by this app:
 Be factual: only mention capabilities the subject really has. Never invent features.`;
 }
 
-function makeClient(apiKey) {
+function makeClaudeClient(apiKey) {
   return new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
 }
 
-// Satu panggilan dengan keluaran JSON terstruktur.
-async function callJSON({ apiKey, model, system, prompt, schema, maxTokens = 16000 }) {
-  const client = makeClient(apiKey);
+// Parse JSON dari teks keluaran model (menangani blok ```json ... ``` jika ada).
+function parseJSON(text) {
+  const raw = String(text || "").trim();
+  const fenced = raw.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  const candidate = fenced ? fenced[1].trim() : raw;
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    const start = candidate.indexOf("{");
+    const end = candidate.lastIndexOf("}");
+    if (start !== -1 && end > start) {
+      try {
+        return JSON.parse(candidate.slice(start, end + 1));
+      } catch {}
+    }
+    throw new Error(t("errParse"));
+  }
+}
+
+function describeHttpError(status, detail) {
+  if (status === 401) return t("errAuth");
+  if (status === 403) return t("errPermission");
+  if (status === 404) return t("errNotFound");
+  if (status === 429) return t("errRateLimit");
+  if (status === 400 || status === 422) return t("errBadRequest", { msg: detail || "bad request" });
+  if (status >= 500) return t("errServer", { status });
+  return t("errBadRequest", { msg: detail || `HTTP ${status}` });
+}
+
+// ---------- Provider 1: Claude (Anthropic) ----------
+async function callClaudeJSON({ apiKey, model, system, prompt, schema, maxTokens }) {
+  const client = makeClaudeClient(apiKey);
   const params = {
     model,
     max_tokens: maxTokens,
@@ -53,7 +103,7 @@ async function callJSON({ apiKey, model, system, prompt, schema, maxTokens = 160
   try {
     response = await client.beta.messages.create(params);
   } catch (err) {
-    throw new Error(describeError(err));
+    throw new Error(describeClaudeError(err));
   }
 
   if (response.stop_reason === "refusal") {
@@ -66,14 +116,10 @@ async function callJSON({ apiKey, model, system, prompt, schema, maxTokens = 160
     .filter((b) => b.type === "text")
     .map((b) => b.text)
     .join("");
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw new Error(t("errParse"));
-  }
+  return parseJSON(text);
 }
 
-function describeError(err) {
+function describeClaudeError(err) {
   if (err instanceof Anthropic.AuthenticationError) return t("errAuth");
   if (err instanceof Anthropic.PermissionDeniedError) return t("errPermission");
   if (err instanceof Anthropic.NotFoundError) return t("errNotFound");
@@ -82,6 +128,151 @@ function describeError(err) {
   if (err instanceof Anthropic.APIStatusError) return t("errServer", { status: err.status });
   if (err instanceof Anthropic.APIConnectionError) return t("errConnection");
   return err?.message || String(err);
+}
+
+// ---------- Provider 2: Google Gemini (Google AI Studio) ----------
+async function callGeminiJSON({ apiKey, model, baseUrl, system, prompt, schema, maxTokens }) {
+  const root = String(baseUrl || "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
+  const url = `${root}/models/${encodeURIComponent(model)}:generateContent`;
+  let res;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: {
+          responseMimeType: "application/json",
+          responseJsonSchema: schema,
+          maxOutputTokens: Math.max(maxTokens, 16000),
+        },
+      }),
+    });
+  } catch {
+    throw new Error(t("errConnection"));
+  }
+
+  let data;
+  try {
+    data = await res.json();
+  } catch {
+    throw new Error(res.ok ? t("errParse") : describeHttpError(res.status, res.statusText));
+  }
+
+  if (!res.ok) {
+    const msg = data?.error?.message || res.statusText;
+    // Gemini mengembalikan 400 dengan pesan API_KEY_INVALID untuk key yang salah.
+    if (res.status === 400 && /api[_ ]?key/i.test(msg)) throw new Error(t("errAuth"));
+    throw new Error(describeHttpError(res.status, msg));
+  }
+
+  if (data?.promptFeedback?.blockReason) {
+    throw new Error(t("errRefusal"));
+  }
+  const cand = data?.candidates?.[0];
+  if (!cand) throw new Error(t("errParse"));
+  if (["SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"].includes(cand.finishReason)) {
+    throw new Error(t("errRefusal"));
+  }
+  if (cand.finishReason === "MAX_TOKENS") {
+    throw new Error(t("errMaxTokens"));
+  }
+
+  const text = (cand.content?.parts || [])
+    .filter((p) => typeof p.text === "string" && !p.thought)
+    .map((p) => p.text)
+    .join("");
+  return parseJSON(text);
+}
+
+// ---------- Provider 3: Custom (OpenAI-compatible Chat Completions) ----------
+function normalizeChatUrl(baseUrl) {
+  const clean = String(baseUrl || "").trim().replace(/\/+$/, "");
+  if (!clean) throw new Error(t("needCustomConfig"));
+  if (/\/chat\/completions$/i.test(clean)) return clean;
+  return `${clean}/chat/completions`;
+}
+
+async function callOpenAICompatJSON({ apiKey, model, baseUrl, system, prompt, schema, schemaName, maxTokens }) {
+  const url = normalizeChatUrl(baseUrl);
+  const headers = { "Content-Type": "application/json" };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+  const send = async (useStrictSchema) => {
+    const sysText = useStrictSchema
+      ? system
+      : `${system}\n\nRespond ONLY with a valid JSON object matching this JSON Schema (no markdown, no extra text):\n${JSON.stringify(schema)}`;
+    const body = {
+      model,
+      max_tokens: maxTokens,
+      messages: [
+        { role: "system", content: sysText },
+        { role: "user", content: prompt },
+      ],
+      response_format: useStrictSchema
+        ? { type: "json_schema", json_schema: { name: schemaName || "response", strict: true, schema } }
+        : { type: "json_object" },
+    };
+    let res;
+    try {
+      res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
+    } catch {
+      throw new Error(t("errConnection"));
+    }
+    let data;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    return { res, data };
+  };
+
+  let { res, data } = await send(true);
+
+  // Beberapa server OpenAI-compatible (mis. DeepSeek / server lokal lama) belum mendukung json_schema ketat;
+  // otomatis coba ulang dengan json_object + skema di system prompt.
+  if (!res.ok && (res.status === 400 || res.status === 422)) {
+    const errMsg = data?.error?.message || data?.message || "";
+    if (/response_format|json_schema|schema|unsupported|invalid/i.test(errMsg)) {
+      ({ res, data } = await send(false));
+    }
+  }
+
+  if (!res.ok) {
+    const msg = data?.error?.message || data?.message || res.statusText;
+    throw new Error(describeHttpError(res.status, msg));
+  }
+
+  const choice = data?.choices?.[0];
+  if (!choice) throw new Error(t("errParse"));
+  if (choice.message?.refusal || choice.finish_reason === "content_filter") {
+    throw new Error(t("errRefusal"));
+  }
+  if (choice.finish_reason === "length") {
+    throw new Error(t("errMaxTokens"));
+  }
+
+  const content = choice.message?.content;
+  const text = Array.isArray(content)
+    ? content.filter((p) => p.type === "text" || typeof p.text === "string").map((p) => p.text).join("")
+    : String(content || "");
+  return parseJSON(text);
+}
+
+// Satu panggilan terpusat dengan keluaran JSON terstruktur untuk semua provider.
+async function callJSON({ provider = "claude", apiKey, model, baseUrl, system, prompt, schema, schemaName, maxTokens = 16000 }) {
+  if (provider === "gemini") {
+    return callGeminiJSON({ apiKey, model, baseUrl, system, prompt, schema, maxTokens });
+  }
+  if (provider === "custom") {
+    return callOpenAICompatJSON({ apiKey, model, baseUrl, system, prompt, schema, schemaName, maxTokens });
+  }
+  return callClaudeJSON({ apiKey, model, system, prompt, schema, maxTokens });
 }
 
 // ---------- 1. Analisis subjek + rekomendasi jumlah use case ----------
@@ -99,13 +290,23 @@ const ANALYZE_SCHEMA = {
   },
 };
 
-export async function analyzeSubject({ apiKey, model, lang, subject }) {
+export async function analyzeSubject({ provider, apiKey, model, baseUrl, lang, subject }) {
   const prompt = `The subject the user wants to learn: <subject>${subject}</subject>
 
 Decide whether you recognize this subject. Then judge how broad its capabilities are for helping people solve problems,
 and recommend the ideal number of use cases to study (no overlap, each one solving a different problem).
 A narrow tool needs only 3-5 use cases; a broad platform can have 10-20.`;
-  const r = await callJSON({ apiKey, model, system: baseSystem(lang), prompt, schema: ANALYZE_SCHEMA, maxTokens: 4000 });
+  const r = await callJSON({
+    provider,
+    apiKey,
+    model,
+    baseUrl,
+    system: baseSystem(lang),
+    prompt,
+    schema: ANALYZE_SCHEMA,
+    schemaName: "subject_analysis",
+    maxTokens: 4000,
+  });
   r.max_count = clamp(r.max_count, 3, 30);
   r.recommended_count = clamp(r.recommended_count, 1, r.max_count);
   return r;
@@ -134,13 +335,23 @@ const USECASES_SCHEMA = {
   },
 };
 
-export async function generateUseCases({ apiKey, model, lang, subject, description, count }) {
+export async function generateUseCases({ provider, apiKey, model, baseUrl, lang, subject, description, count }) {
   const prompt = `Subject: <subject>${subject}</subject>
 Description: ${description}
 
 Create exactly ${count} use cases: things that can be done with this subject to help people solve problems.
 Order them from most common/important. Each use case must solve a different problem with no overlap.`;
-  const r = await callJSON({ apiKey, model, system: baseSystem(lang), prompt, schema: USECASES_SCHEMA });
+  const r = await callJSON({
+    provider,
+    apiKey,
+    model,
+    baseUrl,
+    system: baseSystem(lang),
+    prompt,
+    schema: USECASES_SCHEMA,
+    schemaName: "use_cases_list",
+  });
+  if (!Array.isArray(r.use_cases) || !r.use_cases.length) throw new Error(t("errParse"));
   return r.use_cases.slice(0, count);
 }
 
@@ -169,7 +380,7 @@ const VARIATIONS_SCHEMA = {
   },
 };
 
-export async function generateVariations({ apiKey, model, lang, subject, useCase }) {
+export async function generateVariations({ provider, apiKey, model, baseUrl, lang, subject, useCase }) {
   const prompt = `Subject: <subject>${subject}</subject>
 Use case: ${useCase.title}
 Problem: ${useCase.problem}
@@ -180,7 +391,17 @@ Each variation uses a DIFFERENT SCENARIO (different actor, scale, or industry, e
 so understanding is tested from several angles.
 For each variation, fill all five START elements with 1-3 sentences each. Read in order, the five elements form one flowing paragraph.
 Action must name real, specific features/capabilities of the subject.`;
-  const r = await callJSON({ apiKey, model, system: baseSystem(lang), prompt, schema: VARIATIONS_SCHEMA });
+  const r = await callJSON({
+    provider,
+    apiKey,
+    model,
+    baseUrl,
+    system: baseSystem(lang),
+    prompt,
+    schema: VARIATIONS_SCHEMA,
+    schemaName: "start_variations",
+  });
+  if (!Array.isArray(r.variations) || !r.variations.length) throw new Error(t("errParse"));
   return r.variations.slice(0, 5);
 }
 
@@ -231,7 +452,7 @@ Additional rules:
 - Write feedback directly to the user (second person), short and constructive.`;
 }
 
-export async function gradeAnswer({ apiKey, model, lang, subject, useCase, variation, answer, similarity }) {
+export async function gradeAnswer({ provider, apiKey, model, baseUrl, lang, subject, useCase, variation, answer, similarity }) {
   const labels = { situation: "Situation", threat: "Threat", action: "Action", result: "Result", lesson: "Taken Lesson" };
   const original = START_KEYS.map((k) => `${labels[k]}: ${variation[k]}`).join("\n");
   const userAns = START_KEYS.map((k) => `${labels[k]}: ${answer[k] || "(empty)"}`).join("\n");
@@ -250,8 +471,21 @@ ${userAns}
 Extra info from the app: word overlap between the answer and the original paragraph is about ${Math.round(similarity * 100)}%.
 
 Grade each element according to the rubric.`;
-  const r = await callJSON({ apiKey, model, system: graderSystem(lang), prompt, schema: GRADE_SCHEMA, maxTokens: 8000 });
-  for (const k of START_KEYS) r[k].score = clamp(r[k].score, 0, 20);
+  const r = await callJSON({
+    provider,
+    apiKey,
+    model,
+    baseUrl,
+    system: graderSystem(lang),
+    prompt,
+    schema: GRADE_SCHEMA,
+    schemaName: "answer_grade",
+    maxTokens: 8000,
+  });
+  for (const k of START_KEYS) {
+    r[k] = r[k] && typeof r[k] === "object" ? r[k] : { score: 0, feedback: "" };
+    r[k].score = clamp(r[k].score, 0, 20);
+  }
   r.total = START_KEYS.reduce((s, k) => s + r[k].score, 0);
   return r;
 }
@@ -298,7 +532,7 @@ Additional rules:
 - Write feedback directly to the user (second person), short and constructive, pointing out mistranslations, awkward phrasing, or missing meaning.`;
 }
 
-export async function gradeTranslation({ apiKey, model, lang, sourceLang, targetLang, subject, useCase, variation, answer }) {
+export async function gradeTranslation({ provider, apiKey, model, baseUrl, lang, sourceLang, targetLang, subject, useCase, variation, answer }) {
   const labels = { situation: "Situation", threat: "Threat", action: "Action", result: "Result", lesson: "Taken Lesson" };
   const srcName = (LANGS[sourceLang] || LANGS.id).aiName;
   const tgtName = (LANGS[targetLang] || LANGS.en).aiName;
@@ -320,14 +554,20 @@ ${userAns}
 
 Grade each element's translation into ${tgtName} according to the rubric.`;
   const r = await callJSON({
+    provider,
     apiKey,
     model,
+    baseUrl,
     system: translatorGraderSystem(lang, sourceLang, targetLang),
     prompt,
     schema: TRANSLATE_GRADE_SCHEMA,
+    schemaName: "translation_grade",
     maxTokens: 8000,
   });
-  for (const k of START_KEYS) r[k].score = clamp(r[k].score, 0, 20);
+  for (const k of START_KEYS) {
+    r[k] = r[k] && typeof r[k] === "object" ? r[k] : { score: 0, feedback: "" };
+    r[k].score = clamp(r[k].score, 0, 20);
+  }
   r.total = START_KEYS.reduce((s, k) => s + r[k].score, 0);
   return r;
 }
